@@ -261,15 +261,16 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
     char stamp[32]; SYSTEMTIME st; GetLocalTime(&st);
     snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d-%03d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
     std::vector<fs::path> locations;
+    const bool portable = wsm::core::portable_mode();   // portable: reports stay in the folder
     PWSTR desktop = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop)) && desktop) locations.emplace_back(desktop);
+    if (!portable && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop)) && desktop) locations.emplace_back(desktop);
     CoTaskMemFree(desktop);
     std::error_code ec;
     const fs::path logs = fs::path(root) / "logs";
     fs::create_directories(logs, ec);
     locations.push_back(logs);
     wchar_t temp[MAX_PATH]{};
-    DWORD temp_len = GetTempPathW(MAX_PATH, temp);
+    DWORD temp_len = portable ? 0 : GetTempPathW(MAX_PATH, temp);
     if (temp_len > 0 && temp_len < MAX_PATH) locations.emplace_back(temp);
     const bool saved = wsm::runtime::write_diagnostic_report(locations, std::string("WSM-diagnostics-") + stamp + ".txt", redact(r.str()), out_path);
     if (saved) {
@@ -710,6 +711,8 @@ int main() {
 
     const std::string auto_start_file = wsm_root + "\\runtime\\config\\auto-start";
     const auto configure_startup = [&](bool enabled) {
+        // Portable mode: no HKCU Run entry (it would also be wrong once the folder moves).
+        if (wsm::core::portable_mode()) return !enabled;
         wchar_t me[MAX_PATH]{}; GetModuleFileNameW(nullptr, me, MAX_PATH);
         const std::string launcher = std::filesystem::path(me).parent_path().string() + "\\wsmlaunch.exe";
         const std::string expected = "\"" + launcher + "\" --background";
@@ -1276,6 +1279,7 @@ int main() {
                  << ",\"qmp_reachable\":" << (rt.qmp_reachable ? "true" : "false")
                  << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
                  << ",\"open_windows\":" << streamer.window_count()
+                 << ",\"portable\":" << (wsm::core::portable_mode() ? "true" : "false")
                  << ",\"ssh_port\":" << wsm::runtime::runtime_ssh_port(wsm_root)
                  << ",\"ssh_sessions\":" << wsm::runtime::count_user_ssh_sessions(wsm::runtime::runtime_ssh_port(wsm_root))
                  << ",\"last_error\":\"" << json_escape_str(st.last_error) << "\""
@@ -1311,7 +1315,9 @@ int main() {
             std::string e; bool ok = runtime.shutdown(e);
             resp = http_response(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", ok ? "{\"ok\":true,\"state\":\"stopped\"}" : "{\"ok\":false,\"error\":\"" + json_escape_str(e) + "\"}");
         } else if (method == "GET" && path == "/api/settings/auto-start") {
-            resp = http_response(200, "OK", std::string("{\"enabled\":") + (std::filesystem::exists(auto_start_file) ? "true" : "false") + "}");
+            const bool on = !wsm::core::portable_mode() && std::filesystem::exists(auto_start_file);
+            resp = http_response(200, "OK", std::string("{\"enabled\":") + (on ? "true" : "false") +
+                                 ",\"available\":" + (wsm::core::portable_mode() ? "false" : "true") + "}");
         } else if (method == "POST" && path == "/api/settings/auto-start") {
             const std::string value = extract_http_body(req);
             if (value != "on" && value != "off") resp = http_response(400, "Bad Request", "{\"ok\":false}");

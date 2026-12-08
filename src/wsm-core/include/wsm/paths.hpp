@@ -7,14 +7,53 @@
 
 namespace wsm::core {
 
+// Portable mode: a file named `wsm-portable` in the WSM folder (next to `bin`). WSM then keeps
+// everything in that folder and leaves no state on the PC: no root.txt, shortcuts, file
+// associations, startup entry or self-updates. See docs/PORTABLE.md.
+inline constexpr const char* kPortableMarker = "wsm-portable";
+
+inline bool is_portable_root(const std::string& root) {
+    std::error_code ec;
+    return !root.empty() && std::filesystem::is_regular_file(std::filesystem::path(root) / kPortableMarker, ec);
+}
+
+// The portable WSM folder this executable runs from (it or one of 4 parents holds the marker),
+// or empty when this is not a portable copy.
+inline std::string portable_root_of_executable() {
+    namespace fs = std::filesystem;
+    wchar_t exe[32768] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
+    if (n == 0 || n >= 32768) return {};
+    std::error_code ec;
+    fs::path p = fs::path(exe).parent_path();
+    for (int up = 0; up < 5; ++up) {
+        if (fs::is_regular_file(p / kPortableMarker, ec)) return p.string();
+        if (!p.has_parent_path() || p == p.parent_path()) break;
+        p = p.parent_path();
+    }
+    return {};
+}
+
+inline bool portable_mode() {
+    static const bool portable = !portable_root_of_executable().empty();
+    return portable;
+}
+
 // Portable, machine-agnostic WSM path resolver.
 // Priority:
+//   0. Portable mode: the folder holding the `wsm-portable` marker (nothing else may redirect it)
 //   1. %WSM_ROOT% environment variable (if set)
 //   2. %LOCALAPPDATA%\WSM\root.txt (user-selected storage folder in WSM Manager)
 //   3. Directory containing the executable if it contains a `runtime` or `ui` sibling
 //   4. %LOCALAPPDATA%\WSM (universal default on any Windows 10/11 PC)
 inline std::string resolve_wsm_root() {
     namespace fs = std::filesystem;
+
+    // 0. Portable copy: its own folder, whatever an installed WSM on this PC has configured.
+    {
+        static const std::string portable = portable_root_of_executable();
+        if (!portable.empty()) return portable;
+    }
 
     // 1. Environment variable override
     char env_buf[MAX_PATH] = {};
@@ -59,6 +98,7 @@ inline std::string resolve_wsm_root() {
 
 inline bool save_wsm_root(const std::string& new_root) {
     namespace fs = std::filesystem;
+    if (portable_mode()) return false;   // a portable copy writes nothing outside its folder
     char local_app[MAX_PATH] = {};
     if (FAILED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local_app))) return false;
     fs::path dir = fs::path(local_app) / "WSM";

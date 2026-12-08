@@ -44,3 +44,7 @@ endif()
 add_executable(wsm_terminal_tests wsm_terminal_tests.cpp)
 target_link_libraries(wsm_terminal_tests PRIVATE wsm-appman)
 add_test(NAME wsm_terminal_tests COMMAND wsm_terminal_tests)
+
+add_executable(wsm_portable_tests wsm_portable_tests.cpp)
+target_link_libraries(wsm_portable_tests PRIVATE wsm-appman)
+add_test(NAME wsm_portable_tests COMMAND wsm_portable_tests)

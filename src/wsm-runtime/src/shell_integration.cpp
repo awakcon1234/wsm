@@ -1,4 +1,5 @@
 #include "wsm/shell_integration.hpp"
+#include "wsm/paths.hpp"
 
 #include <windows.h>
 #include <shlobj.h>
@@ -233,6 +234,9 @@ bool create_app_start_menu_shortcut(const std::string& app_name,
                                     const std::string& bundle_id,
                                     const std::string& ico_path,
                                     std::string& out_lnk_path) {
+    // Portable mode leaves nothing on the PC: apps are opened with `wsmlaunch <bundle-id>` or
+    // from the WSM window instead of Start menu and Desktop shortcuts.
+    if (wsm::core::portable_mode()) { out_lnk_path.clear(); return true; }
     // Installed Mac apps appear exactly like Windows apps: their own entry at the top level of the
     // Start menu and an icon on the Desktop, both with the app's real icon.
     const auto programs = known_folder(FOLDERID_Programs), desktop = known_folder(FOLDERID_Desktop);
@@ -242,6 +246,8 @@ bool create_app_start_menu_shortcut(const std::string& app_name,
 }
 
 void remove_app_shortcuts(const std::string& app_name, const std::string& bundle_id) {
+    // Portable mode made none, and must not remove an installed WSM's shortcuts for the same app.
+    if (wsm::core::portable_mode()) return;
     on_sta([&] {
         const auto programs = known_folder(FOLDERID_Programs), desktop = known_folder(FOLDERID_Desktop);
         if (programs.empty() || desktop.empty()) return;
@@ -257,6 +263,7 @@ void remove_app_shortcuts(const std::string& app_name, const std::string& bundle
 }
 
 bool register_windows_shell_associations(const std::string& wsm_exe_path, std::string& err) {
+    if (wsm::core::portable_mode()) { err.clear(); return true; }   // no HKCU file associations
     struct Assoc { const char* ext; const char* prog_id; const char* desc; };
     const Assoc list[] = {
         {".dmg", "WSM.MacDiskImage", "macOS Disk Image (WSM)"},

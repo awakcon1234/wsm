@@ -13,13 +13,16 @@
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
+#   wsm-portable              -Portable only: the marker that keeps all state in this folder
+#                             (docs/PORTABLE.md); the package is then WSM-<ver>-win64-portable
+param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [switch]$Portable)
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
 if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') { throw 'Invalid package version' }
-$stage = Join-Path $root "dist\WSM-$Version-win64"
-$zip   = Join-Path $root "dist\WSM-$Version-win64.zip"
+$flavor = if ($Portable) { '-portable' } else { '' }
+$stage = Join-Path $root "dist\WSM-$Version-win64$flavor"
+$zip   = Join-Path $root "dist\WSM-$Version-win64$flavor.zip"
 $strip = Join-Path $root "toolchains\msys64\clang64\bin\llvm-strip.exe"
 if (-not $BinDir) { $BinDir = Join-Path $root 'build\native\bin' }
 
@@ -94,6 +97,14 @@ foreach ($l in Get-ChildItem $qemu -File -Filter 'COPYING*' -ErrorAction Silentl
 foreach ($l in @('edk2-licenses.txt')) { $p = Join-Path $qemu "share\$l"; if (Test-Path $p) { Copy-Item $p "$stage\licenses\$l" } }
 if ($QemuDir -and (Test-Path (Join-Path $PSScriptRoot 'patches\QEMU-SOURCES.txt'))) {
     Copy-Dir (Join-Path $PSScriptRoot 'patches') "$stage\licenses\qemu-patches"
+}
+
+# 4b. Portable: the marker (its presence is what counts), with a note for whoever opens the folder.
+if ($Portable) {
+    Set-Content -LiteralPath "$stage\wsm-portable" -Encoding ascii -Value @(
+        'This WSM is portable: it keeps macOS, apps, settings and keys in this folder and writes',
+        'nothing to the PC (no shortcuts, file associations, startup entry or self-updates).',
+        'Delete this file to make it a normal WSM. See docs/PORTABLE.md in the WSM sources.')
 }
 
 # 5. Nothing personal may be in the package.

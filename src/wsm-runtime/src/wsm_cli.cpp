@@ -35,6 +35,7 @@ static void print_usage() {
               << "  wsm exec [opts] [--] <cmd> [args...]   Run one command in macOS; returns its exit code\n"
               << "      opts: --cd <macOS dir> | --home   (default: this Windows folder, under ~/Windows)\n"
               << "  wsm ssh-config [alias]  Print a ~/.ssh/config block (ssh, scp, rsync, editors)\n"
+              << "  wsm repair-access [--force]   New SSH key for this account/PC (portable folder moved)\n"
               << "\n"
               << "Host and apps:\n"
               << "  wsm doctor             Probe WHPX, Vulkan/GPU, storage, and host readiness\n"
@@ -98,8 +99,13 @@ static bool terminal_target(TerminalTarget& t) {
     t.ssh = ssh.wstring();
     t.key = wsm::runtime::ssh_private_key_path(t.root);
     if (t.key.empty()) {
-        std::cerr << "wsm: the macOS runtime's SSH key was not found under " << t.root
-                  << ". Install the runtime first: wsm setup --accept-macos-license\n";
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::path(t.root) / "runtime" / "config" / "guest" / "id_ed25519", ec))
+            std::cerr << "wsm: this Windows account can't use the runtime's SSH key (it belongs to another\n"
+                         "     account or PC). Replace it with: wsm repair-access\n";
+        else
+            std::cerr << "wsm: the macOS runtime's SSH key was not found under " << t.root
+                      << ". Install the runtime first: wsm setup --accept-macos-license\n";
         return false;
     }
     t.port = wsm::runtime::runtime_ssh_port(t.root);
@@ -274,15 +280,22 @@ static int cmd_stop() {
     return 0;
 }
 
+static void print_mode() {
+    std::cout << "mode:         " << (wsm::core::portable_mode() ? "portable" : "installed") << " ("
+              << wsm::core::resolve_wsm_root() << ")\n";
+}
+
 static int cmd_status() {
     if (!wsm::daemon::service_running()) {
         std::cout << "service:      not running (any terminal command starts it)\n";
+        print_mode();
         return 3;
     }
     std::string json;
     const auto state = runtime_state(&json);
-    std::cout << "service:      running\n"
-              << "runtime:      " << (state.empty() ? "unknown" : state) << "\n"
+    std::cout << "service:      running\n";
+    print_mode();
+    std::cout << "runtime:      " << (state.empty() ? "unknown" : state) << "\n"
               << "ssh:          127.0.0.1:" << term::json_number(json, "ssh_port", 2222) << "\n"
               << "ssh sessions: " << term::json_number(json, "ssh_sessions") << "\n"
               << "app windows:  " << term::json_number(json, "open_windows") << "\n"
@@ -305,6 +318,8 @@ static std::string gigabytes(long long bytes) {
     snprintf(b, sizeof(b), "%.1f GB", static_cast<double>(bytes) / 1e9);
     return b;
 }
+
+static int follow_setup_progress();
 
 static int cmd_setup(int argc, char** argv) {
     bool accepted = false;
@@ -349,8 +364,12 @@ static int cmd_setup(int argc, char** argv) {
     } else {
         std::cout << "Setup is already running; following its progress.\n";
     }
-    std::cout << "(Ctrl+C stops following; setup continues in the WSM service.)\n";
+    return follow_setup_progress();
+}
 
+// Prints setup (or repair) progress from wsmd until it ends. 0 on success.
+static int follow_setup_progress() {
+    std::cout << "(Ctrl+C stops following; the work continues in the WSM service.)\n";
     std::string last;
     for (;;) {
         auto r = wsm::daemon::get("/api/setup/progress");
@@ -365,6 +384,55 @@ static int cmd_setup(int argc, char** argv) {
         if (state == "idle" && !term::json_bool(r.body, "busy")) { std::cerr << "wsm: setup stopped\n"; return 1; }
         Sleep(2000);
     }
+}
+
+// Replaces the runtime's SSH key when this account can't use it (a portable folder from another
+// PC or account, whose key was locked to that account): a new key, installed in macOS by WSM's
+// first-boot repair (a Recovery boot; a few minutes). macOS, its apps and files are kept.
+static int cmd_repair_access(int argc, char** argv) {
+    namespace fs = std::filesystem;
+    bool force = false;
+    for (int i = 2; i < argc; ++i) if (std::string(argv[i]) == "--force") force = true;
+    const auto root = wsm::core::resolve_wsm_root();
+    const fs::path guest = fs::path(root) / "runtime" / "config" / "guest";
+    std::error_code ec;
+    if (!fs::exists(guest / "id_ed25519", ec)) {
+        std::cerr << "wsm: no runtime key under " << root << ". Install the runtime: wsm setup --accept-macos-license\n";
+        return 1;
+    }
+    if (!force && !wsm::runtime::ssh_private_key_path(root).empty()) {
+        std::cout << "This account can already use the runtime's SSH key. Try: wsm shell\n"
+                     "(--force replaces the key anyway.)\n";
+        return 0;
+    }
+    if (!wsm::daemon::ensure_service()) { std::cerr << "wsm: couldn't start the WSM service\n"; return 1; }
+    if (term::json_bool(wsm::daemon::get("/api/setup/progress").body, "busy")) {
+        std::cerr << "wsm: setup is running; try again when it has finished\n";
+        return 1;
+    }
+    SYSTEMTIME st; GetLocalTime(&st);
+    char stamp[32];
+    snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    for (const char* name : {"id_ed25519", "id_ed25519.pub"}) {
+        const fs::path from = guest / name;
+        if (!fs::exists(from, ec)) continue;
+        const fs::path to = guest / (std::string(name) + ".replaced-" + stamp);
+        if (!MoveFileExW(from.c_str(), to.c_str(), 0)) {
+            std::cerr << "wsm: couldn't move the old key aside (error " << GetLastError() << "). In an administrator\n"
+                         "     terminal run these, then try again:\n"
+                         "       takeown /f \"" << from.string() << "\"\n"
+                         "       icacls \"" << from.string() << "\" /reset\n";
+            return 1;
+        }
+    }
+    const int port = wsm::runtime::runtime_ssh_port(root);
+    std::cout << "Installing a new SSH key in macOS (WSM restarts the runtime into Recovery for this)...\n";
+    auto r = wsm::daemon::post("/api/setup/repair", "wsm-default " + std::to_string(port));
+    if (!term::json_bool(r.body, "ok")) {
+        std::cerr << "wsm: the repair didn't start: " << term::json_string(r.body, "error") << "\n";
+        return 1;
+    }
+    return follow_setup_progress();
 }
 
 int main(int argc, char** argv) {
@@ -383,6 +451,7 @@ int main(int argc, char** argv) {
     if (cmd == "status") return cmd_status();
     if (cmd == "ssh-config") return cmd_ssh_config(argc, argv);
     if (cmd == "setup") return cmd_setup(argc, argv);
+    if (cmd == "repair-access") return cmd_repair_access(argc, argv);
 
     if (cmd == "snap-manager" && argc >= 3) {
         // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.

@@ -1,4 +1,5 @@
 #include "wsm/runtime_storage.hpp"
+#include "wsm/paths.hpp"
 #include <windows.h>
 #include <winioctl.h>
 #include <fstream>
@@ -54,6 +55,12 @@ fs::path runtime_storage_path(const fs::path& root) {
 }
 
 bool select_runtime_storage(const fs::path& root, const fs::path& destination, std::string& error) {
+    // Storage elsewhere is reached through junctions holding absolute paths, which break when a
+    // portable folder moves to another PC or drive letter.
+    if (wsm::core::is_portable_root(root.string())) {
+        error = "A portable WSM keeps macOS inside its own folder. Move the whole WSM folder to the drive you want instead.";
+        return false;
+    }
     std::vector<fs::path> created_links;
     try {
         auto target = fs::absolute(destination).lexically_normal();

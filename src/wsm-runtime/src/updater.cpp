@@ -1,5 +1,6 @@
 #include "wsm/updater.hpp"
 #include "wsm/version.hpp"
+#include "wsm/paths.hpp"
 
 #include <windows.h>
 #include <winhttp.h>
@@ -314,6 +315,12 @@ void Updater::tick(bool runtime_stopped) {
 }
 
 bool Updater::install(std::string& error) {
+    // The installer would install WSM on this PC (and outside this folder): a portable copy is
+    // updated by replacing its bin, ui and src folders from the new portable package.
+    if (wsm::core::portable_mode()) {
+        error = "This is a portable WSM. Update it by extracting the new portable package over this folder while WSM is closed.";
+        return false;
+    }
     UpdateState s = state();
     if (!s.available) { error = "WSM is up to date."; return false; }
     if (s.installing) { error = "The update is already being installed."; return false; }

@@ -67,6 +67,7 @@ https://github.com/user-attachments/assets/dc418428-faef-4d71-acfd-998a7267f0c0
 - **One installer for x64 and ARM64 PCs** — hardware virtualization on supported Intel/AMD systems, and a slower software-emulated runtime on Windows on ARM64.
 - **Desktop integration** — shortcuts, clipboard sharing, AltGr input, file drag and drop, and Windows folders in Finder.
 - **Terminal mode** — use the runtime like WSL, with no app windows: `wsm shell`, `wsm exec xcodebuild ...`, `wsm setup --accept-macos-license`. See [docs/TERMINAL.md](docs/TERMINAL.md).
+- **Portable mode** — keep WSM, macOS, apps and settings in one movable folder that writes nothing to the PC. See [docs/PORTABLE.md](docs/PORTABLE.md).
 - **Runtime settings and updates** — choose CPU and memory allocations, reclaim memory when idle, change the runtime password and check for WSM updates.
 
 ## Getting started
