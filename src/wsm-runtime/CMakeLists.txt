@@ -28,12 +28,21 @@ target_link_libraries(wsm-appman PUBLIC
     bcrypt
 )
 
-add_executable(wsm src/wsm_cli.cpp)
+add_executable(wsm
+    src/wsm_cli.cpp
+    src/mcp_server.cpp
+    src/mcp_tools_gui.cpp
+    src/mcp_tools_dev.cpp
+    src/mcp_image.cpp
+    src/runtime_password.cpp
+)
 target_link_libraries(wsm PRIVATE
     wsm-core
     wsm-compositor
     wsm-services
     wsm-appman
+    windowscodecs
+    ole32
 )
 
 add_executable(wsmd src/wsmd.cpp)

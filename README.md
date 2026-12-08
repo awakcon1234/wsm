@@ -68,6 +68,7 @@ https://github.com/user-attachments/assets/dc418428-faef-4d71-acfd-998a7267f0c0
 - **Desktop integration** — shortcuts, clipboard sharing, AltGr input, file drag and drop, and Windows folders in Finder.
 - **Terminal mode** — use the runtime like WSL, with no app windows: `wsm shell`, `wsm exec xcodebuild ...`, `wsm setup --accept-macos-license`. See [docs/TERMINAL.md](docs/TERMINAL.md).
 - **Portable mode** — keep WSM, macOS, apps and settings in one movable folder that writes nothing to the PC. See [docs/PORTABLE.md](docs/PORTABLE.md).
+- **MCP server for AI agents** — `wsm mcp` lets Claude Code, Claude Desktop, VS Code and other MCP clients run commands, manage files, see and drive the macOS screen, control apps, and build, sign and test with Xcode and the iOS Simulator. See [docs/MCP.md](docs/MCP.md).
 - **Runtime settings and updates** — choose CPU and memory allocations, reclaim memory when idle, change the runtime password and check for WSM updates.
 
 ## Getting started

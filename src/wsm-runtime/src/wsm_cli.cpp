@@ -7,6 +7,7 @@
 #include "wsm/shell_integration.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/daemon_client.hpp"
+#include "wsm/mcp_server.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
@@ -36,6 +37,9 @@ static void print_usage() {
               << "      opts: --cd <macOS dir> | --home   (default: this Windows folder, under ~/Windows)\n"
               << "  wsm ssh-config [alias]  Print a ~/.ssh/config block (ssh, scp, rsync, editors)\n"
               << "  wsm repair-access [--force]   New SSH key for this account/PC (portable folder moved)\n"
+              << "\n"
+              << "AI agents:\n"
+              << "  wsm mcp [--only=a,b] [--disable=a,b]   Model Context Protocol server on stdio (docs/MCP.md)\n"
               << "\n"
               << "Host and apps:\n"
               << "  wsm doctor             Probe WHPX, Vulkan/GPU, storage, and host readiness\n"
@@ -452,6 +456,7 @@ int main(int argc, char** argv) {
     if (cmd == "ssh-config") return cmd_ssh_config(argc, argv);
     if (cmd == "setup") return cmd_setup(argc, argv);
     if (cmd == "repair-access") return cmd_repair_access(argc, argv);
+    if (cmd == "mcp") return wsm::mcp::run_stdio(argc, argv);
 
     if (cmd == "snap-manager" && argc >= 3) {
         // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.

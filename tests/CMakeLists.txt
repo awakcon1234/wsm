@@ -48,3 +48,7 @@ add_test(NAME wsm_terminal_tests COMMAND wsm_terminal_tests)
 add_executable(wsm_portable_tests wsm_portable_tests.cpp)
 target_link_libraries(wsm_portable_tests PRIVATE wsm-appman)
 add_test(NAME wsm_portable_tests COMMAND wsm_portable_tests)
+
+add_executable(wsm_mcp_tests wsm_mcp_tests.cpp ../src/wsm-runtime/src/mcp_image.cpp)
+target_link_libraries(wsm_mcp_tests PRIVATE wsm-appman windowscodecs ole32)
+add_test(NAME wsm_mcp_tests COMMAND wsm_mcp_tests)

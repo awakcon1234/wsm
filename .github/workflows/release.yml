@@ -75,7 +75,7 @@ jobs:
         run: cmake --build build/release --config Release --parallel
 
       - name: Run headless tests
-        run: ctest --test-dir build/release -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_terminal_tests|wsm_portable_tests)$"
+        run: ctest --test-dir build/release -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_terminal_tests|wsm_portable_tests|wsm_mcp_tests)$"
 
       - name: Obtain runtime programs from upstream WSM ${{ env.UPSTREAM_VERSION }}
         id: upstream
