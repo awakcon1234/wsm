@@ -14,8 +14,9 @@ endif()
 # updater, and the GitHub repository whose latest release the updater installs.
 set(WSM_VERSION "" CACHE STRING "WSM version (empty: the one in wsm/version.hpp)")
 set(WSM_UPDATE_REPO "awakcon1234/wsm" CACHE STRING "GitHub owner/repo the updater checks for releases")
-if(WSM_VERSION)
-    add_compile_definitions(WSM_VERSION_STRING="${WSM_VERSION}")
+# $CACHE: project(WSM VERSION ...) also sets a normal variable WSM_VERSION, which would hide -DWSM_VERSION.
+if(NOT "$CACHE{WSM_VERSION}" STREQUAL "")
+    add_compile_definitions(WSM_VERSION_STRING="$CACHE{WSM_VERSION}")
 endif()
 add_compile_definitions(WSM_UPDATE_REPO="${WSM_UPDATE_REPO}")
 
