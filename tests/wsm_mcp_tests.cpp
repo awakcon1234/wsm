@@ -9,14 +9,17 @@
 #include <vector>
 
 static int failures = 0;
-#define CHECK(cond) do { if (!(cond)) { ++failures; std::cerr << "FAIL " << __LINE__ << ": " #cond "\n"; } } while (0)
+// No #cond: MSVC mis-stringizes raw string literals.
+#define CHECK(cond) do { if (!(cond)) { ++failures; std::cerr << "FAIL line " << __LINE__ << "\n"; } } while (0)
 
 using namespace wsm;
 using json::Value;
 
 static void test_json() {
     Value v;
-    CHECK(Value::parse(R"({"a":1,"b":[true,false,null,"x"],"c":{"d":-2.5e3},"e":"\u00e9\ud83d\ude00\n"})", v));
+    // Escapes as JSON text (not a raw string: MSVC rejects surrogate escapes there).
+    const std::string sample = "{\"a\":1,\"b\":[true,false,null,\"x\"],\"c\":{\"d\":-2.5e3},\"e\":\"\\u00e9\\ud83d\\ude00\\n\"}";
+    CHECK(Value::parse(sample, v));
     CHECK(v.get_int("a") == 1);
     CHECK(v["b"].size() == 4 && v["b"].at(0).as_bool() && v["b"].at(2).is_null() && v["b"].at(3).str() == "x");
     CHECK(v["c"].get_number("d") == -2500);
