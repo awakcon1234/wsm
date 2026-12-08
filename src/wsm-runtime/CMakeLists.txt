@@ -19,6 +19,7 @@ target_link_libraries(wsm-appman PUBLIC
     wsm-compositor
     wsm-services
     ws2_32
+    iphlpapi
     ole32
     shell32
     advapi32

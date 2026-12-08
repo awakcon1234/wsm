@@ -21,6 +21,8 @@
 #include "wsm/usb_passthrough.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/ssh_port.hpp"
+#include "wsm/ssh_sessions.hpp"
 #include "wsm/updater.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
@@ -795,6 +797,8 @@ int main() {
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\no-autopause") &&
                         ![&] { std::lock_guard<std::mutex> l(provision.mutex); return provision.running; }();
+            // Terminal mode: a build over `wsm exec`/ssh has no app window, but is not idle.
+            if (idle && wsm::runtime::count_user_ssh_sessions(wsm::runtime::runtime_ssh_port(wsm_root)) > 0) idle = false;
             if (!idle) { idle_since = 0; continue; }
             if (idle_since == 0) idle_since = now;
             if (now - idle_since > 3 * 60 * 1000) {
@@ -1272,6 +1276,8 @@ int main() {
                  << ",\"qmp_reachable\":" << (rt.qmp_reachable ? "true" : "false")
                  << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
                  << ",\"open_windows\":" << streamer.window_count()
+                 << ",\"ssh_port\":" << wsm::runtime::runtime_ssh_port(wsm_root)
+                 << ",\"ssh_sessions\":" << wsm::runtime::count_user_ssh_sessions(wsm::runtime::runtime_ssh_port(wsm_root))
                  << ",\"last_error\":\"" << json_escape_str(st.last_error) << "\""
                  << ",\"qemu_log_tail\":\"" << json_escape_str(vm.read_qemu_log_tail(25)) << "\""
                  << ",\"vcpus\":" << runtime_size().first

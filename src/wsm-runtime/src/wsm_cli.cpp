@@ -6,11 +6,18 @@
 #include "wsm/app_registry.hpp"
 #include "wsm/shell_integration.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/daemon_client.hpp"
+#include "wsm/ssh_port.hpp"
+#include "wsm/ssh_private_key.hpp"
+#include "wsm/ssh_tools.hpp"
+#include "wsm/terminal.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <filesystem>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -19,7 +26,18 @@
 static void print_usage() {
     std::cout << "WSM — Windows Subsystem for macOS (CLI v0.1.0)\n"
               << "Usage:\n"
-              << "  wsm doctor              Probe WHPX, Vulkan/GPU, storage, and host readiness\n"
+              << "Terminal mode (no app windows; like WSL):\n"
+              << "  wsm setup --accept-macos-license   Install the macOS runtime without the setup window\n"
+              << "  wsm start               Start (or resume) the macOS runtime and wait until it accepts SSH\n"
+              << "  wsm stop                Shut the macOS runtime down\n"
+              << "  wsm status              Show the runtime state, SSH port and open SSH sessions\n"
+              << "  wsm shell [opts] [-c <script>]   Interactive macOS shell (or run a zsh script)\n"
+              << "  wsm exec [opts] [--] <cmd> [args...]   Run one command in macOS; returns its exit code\n"
+              << "      opts: --cd <macOS dir> | --home   (default: this Windows folder, under ~/Windows)\n"
+              << "  wsm ssh-config [alias]  Print a ~/.ssh/config block (ssh, scp, rsync, editors)\n"
+              << "\n"
+              << "Host and apps:\n"
+              << "  wsm doctor             Probe WHPX, Vulkan/GPU, storage, and host readiness\n"
               << "  wsm vm-cmd              Print the configured QEMU WHPX + reims-vgpu command\n"
               << "  wsm inspect <path>      Inspect a macOS .app bundle or Mach-O binary\n"
               << "  wsm apps                List registered macOS applications\n"
@@ -32,6 +50,323 @@ static void print_usage() {
               << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
 }
 
+// ---------------------------------------------------------------- terminal mode
+
+namespace term = wsm::terminal;
+
+static std::wstring wide_of(const std::string& s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n > 0 ? n : 0), L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+static std::string utf8_of(const std::wstring& w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n > 0 ? n : 0), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+// argv as UTF-8 (main's argv is in the ANSI code page and loses other characters).
+static std::vector<std::string> utf8_argv() {
+    std::vector<std::string> out;
+    int n = 0;
+    LPWSTR* w = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (!w) return out;
+    for (int i = 0; i < n; ++i) out.push_back(utf8_of(std::wstring(w[i])));
+    LocalFree(w);
+    return out;
+}
+
+static bool is_console(DWORD which) {
+    DWORD mode = 0;
+    return GetConsoleMode(GetStdHandle(which), &mode) != 0;
+}
+
+struct TerminalTarget {
+    std::string root;
+    std::string key;        // UTF-8
+    int port = 2222;
+    std::wstring ssh;       // ssh.exe
+};
+
+static bool terminal_target(TerminalTarget& t) {
+    t.root = wsm::core::resolve_wsm_root();
+    const auto ssh = wsm::runtime::find_ssh_tool("ssh", wsm::runtime::ssh_tool_directories());
+    if (ssh.empty()) { std::cerr << "wsm: " << wsm::runtime::ssh_tools_missing_message() << "\n"; return false; }
+    t.ssh = ssh.wstring();
+    t.key = wsm::runtime::ssh_private_key_path(t.root);
+    if (t.key.empty()) {
+        std::cerr << "wsm: the macOS runtime's SSH key was not found under " << t.root
+                  << ". Install the runtime first: wsm setup --accept-macos-license\n";
+        return false;
+    }
+    t.port = wsm::runtime::runtime_ssh_port(t.root);
+    return true;
+}
+
+// Ignore Ctrl+C/Ctrl+Break in wsm.exe while ssh runs: the console delivers them to ssh too,
+// which forwards them (with -t) or ends the session. A handler, unlike SetConsoleCtrlHandler
+// (nullptr, TRUE), isn't inherited by the child.
+static BOOL WINAPI ignore_console_break(DWORD type) {
+    return type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT;
+}
+
+// Runs ssh.exe and returns its exit code (the remote command's, or 255 for an SSH failure).
+// quiet: no console I/O (readiness probes).
+static int run_ssh(const TerminalTarget& t, bool tty, const std::string& remote, bool quiet,
+                   const std::vector<std::string>& extra_options = {}) {
+    std::vector<std::string> args = extra_options;
+    for (auto& a : term::ssh_arguments(t.key, t.port, tty, remote)) args.push_back(a);
+    std::wstring cmdline = wide_of(term::windows_quote(utf8_of(t.ssh)));
+    for (const auto& a : args) cmdline += L" " + wide_of(term::windows_quote(a));
+
+    STARTUPINFOW si{}; si.cb = sizeof(si);
+    HANDLE nul = INVALID_HANDLE_VALUE;
+    if (quiet) {
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                          OPEN_EXISTING, 0, nullptr);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = si.hStdOutput = si.hStdError = nul;
+    }
+    PROCESS_INFORMATION pi{};
+    // bInheritHandles: without STARTF_USESTDHANDLES the child uses this console/pipes as-is.
+    if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, quiet ? CREATE_NO_WINDOW : 0,
+                        nullptr, nullptr, &si, &pi)) {
+        if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+        if (!quiet) std::cerr << "wsm: couldn't start ssh (error " << GetLastError() << ")\n";
+        return 255;
+    }
+    if (!quiet) SetConsoleCtrlHandler(ignore_console_break, TRUE);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    if (!quiet) SetConsoleCtrlHandler(ignore_console_break, FALSE);
+    DWORD code = 255;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    return static_cast<int>(code);
+}
+
+static std::string runtime_state(std::string* status_json = nullptr) {
+    auto r = wsm::daemon::get("/api/vm/status", 15000);
+    if (!r.reached) return {};
+    if (status_json) *status_json = r.body;
+    return term::json_string(r.body, "state");
+}
+
+// Service up, runtime booted (or resumed), and macOS answering SSH.
+static bool ensure_runtime(const TerminalTarget& t, bool announce) {
+    if (!wsm::daemon::ensure_service()) {
+        std::cerr << "wsm: couldn't start the WSM service (wsmd.exe next to wsm.exe)\n";
+        return false;
+    }
+    std::string state = runtime_state();
+    if (state == "not_installed") {
+        std::cerr << "wsm: the macOS runtime isn't installed. Run: wsm setup --accept-macos-license\n";
+        return false;
+    }
+    if (state == "ready") return true;
+    if (state != "waiting_for_guest" && state != "setup_attention") {
+        if (announce) std::cerr << "Starting the macOS runtime" << (state == "paused" ? " (resuming)" : "") << "...\n";
+        auto r = wsm::daemon::post("/api/vm/start", {}, 15 * 60 * 1000);
+        if (!r.reached || !term::json_bool(r.body, "ok")) {
+            const auto err = term::json_string(r.body, "error");
+            std::cerr << "wsm: the macOS runtime didn't start" << (err.empty() ? "" : ": " + err) << "\n";
+            return false;
+        }
+        if (runtime_state() == "ready") return true;
+    }
+    // Booted, but macOS may still be coming up: SSH itself is the test.
+    if (announce) std::cerr << "Waiting for macOS to accept SSH...\n";
+    const ULONGLONG deadline = GetTickCount64() + 10ull * 60 * 1000;
+    while (GetTickCount64() < deadline) {
+        if (run_ssh(t, false, "true", true, {"-o", "ConnectTimeout=5"}) == 0) return true;
+        Sleep(2000);
+    }
+    std::cerr << "wsm: macOS didn't accept SSH within 10 minutes. See: wsm status\n";
+    return false;
+}
+
+struct ShellOptions {
+    term::RemoteCommand remote;
+    size_t first_command_arg = 0;   // exec: index in argv of the command
+    bool ok = true;
+};
+
+// [--cd <dir> | --home] [-c <script>] [--]  -- default start directory: this Windows folder.
+static ShellOptions parse_shell_options(const std::vector<std::string>& argv, size_t start, bool allow_script) {
+    ShellOptions o;
+    bool cwd_set = false;
+    const size_t argc = argv.size();
+    size_t i = start;
+    for (; i < argc; ++i) {
+        const std::string& a = argv[i];
+        if (a == "--") { ++i; break; }
+        if (a == "--home") { o.remote.cwd.clear(); cwd_set = true; continue; }
+        if (a == "--cd" && i + 1 < argc) { o.remote.cwd = argv[++i]; cwd_set = true; continue; }
+        if (allow_script && a == "-c" && i + 1 < argc) { o.remote.script = argv[++i]; continue; }
+        if (!a.empty() && a[0] == '-' && a.size() > 1) {
+            std::cerr << "wsm: unknown option " << a << "\n";
+            o.ok = false;
+            return o;
+        }
+        break;
+    }
+    o.first_command_arg = i;
+    if (!cwd_set) {
+        wchar_t cwd[32768]{};
+        if (GetCurrentDirectoryW(32768, cwd)) {
+            o.remote.cwd = term::guest_relative_path_of_windows(utf8_of(std::wstring(cwd)));
+            o.remote.cwd_optional = true;
+        }
+    }
+    return o;
+}
+
+static int cmd_shell() {
+    const auto argv = utf8_argv();
+    auto o = parse_shell_options(argv, 2, true);
+    if (!o.ok) return 2;
+    if (o.first_command_arg < argv.size()) { std::cerr << "wsm: shell takes no arguments; use wsm exec\n"; return 2; }
+    TerminalTarget t;
+    if (!terminal_target(t) || !ensure_runtime(t, true)) return 1;
+    const bool tty = o.remote.script.empty() ? is_console(STD_INPUT_HANDLE)
+                                             : is_console(STD_INPUT_HANDLE) && is_console(STD_OUTPUT_HANDLE);
+    return run_ssh(t, tty, term::build_remote_command(o.remote), false);
+}
+
+static int cmd_exec() {
+    const auto argv = utf8_argv();
+    auto o = parse_shell_options(argv, 2, false);
+    if (!o.ok) return 2;
+    if (o.first_command_arg >= argv.size()) {
+        std::cerr << "Usage: wsm exec [--cd <macOS dir> | --home] [--] <command> [args...]\n";
+        return 2;
+    }
+    // A command run in the wrong folder can do damage (think `rm -rf build`): no fallback to ~.
+    o.remote.cwd_optional = false;
+    std::vector<std::string> command(argv.begin() + static_cast<std::ptrdiff_t>(o.first_command_arg), argv.end());
+    o.remote.script = term::posix_join(command);
+    TerminalTarget t;
+    if (!terminal_target(t) || !ensure_runtime(t, true)) return 1;
+    const bool tty = is_console(STD_INPUT_HANDLE) && is_console(STD_OUTPUT_HANDLE);
+    return run_ssh(t, tty, term::build_remote_command(o.remote), false);
+}
+
+static int cmd_start() {
+    TerminalTarget t;
+    if (!terminal_target(t) || !ensure_runtime(t, true)) return 1;
+    std::cout << "macOS runtime is ready (SSH 127.0.0.1:" << t.port << ")\n";
+    return 0;
+}
+
+static int cmd_stop() {
+    if (!wsm::daemon::service_running()) { std::cout << "The WSM service isn't running.\n"; return 0; }
+    auto r = wsm::daemon::post("/api/vm/stop", {}, 5 * 60 * 1000);
+    if (!r.reached || !term::json_bool(r.body, "ok")) {
+        const auto err = term::json_string(r.body, "error");
+        std::cerr << "wsm: couldn't stop the runtime" << (err.empty() ? "" : ": " + err) << "\n";
+        return 1;
+    }
+    std::cout << "macOS runtime stopped.\n";
+    return 0;
+}
+
+static int cmd_status() {
+    if (!wsm::daemon::service_running()) {
+        std::cout << "service:      not running (any terminal command starts it)\n";
+        return 3;
+    }
+    std::string json;
+    const auto state = runtime_state(&json);
+    std::cout << "service:      running\n"
+              << "runtime:      " << (state.empty() ? "unknown" : state) << "\n"
+              << "ssh:          127.0.0.1:" << term::json_number(json, "ssh_port", 2222) << "\n"
+              << "ssh sessions: " << term::json_number(json, "ssh_sessions") << "\n"
+              << "app windows:  " << term::json_number(json, "open_windows") << "\n"
+              << "resources:    " << term::json_number(json, "vcpus") << " vCPUs, "
+              << term::json_number(json, "ram_mb") << " MB\n";
+    const auto err = term::json_string(json, "last_error");
+    if (!err.empty()) std::cout << "last error:   " << err << "\n";
+    return state == "ready" ? 0 : 3;
+}
+
+static int cmd_ssh_config(int argc, char** argv) {
+    TerminalTarget t;
+    if (!terminal_target(t)) return 1;
+    std::cout << term::ssh_config_block(argc >= 3 ? argv[2] : "wsm", t.key, t.port);
+    return 0;
+}
+
+static std::string gigabytes(long long bytes) {
+    char b[32];
+    snprintf(b, sizeof(b), "%.1f GB", static_cast<double>(bytes) / 1e9);
+    return b;
+}
+
+static int cmd_setup(int argc, char** argv) {
+    bool accepted = false;
+    for (int i = 2; i < argc; ++i) if (std::string(argv[i]) == "--accept-macos-license") accepted = true;
+    if (!accepted) {
+        std::cerr << "WSM setup downloads macOS from Apple and installs it in the runtime.\n"
+                     "macOS is licensed by Apple under its Software License Agreement:\n"
+                     "  https://www.apple.com/legal/sla/\n"
+                     "Read it, then run: wsm setup --accept-macos-license\n";
+        return 2;
+    }
+    if (!wsm::daemon::ensure_service()) { std::cerr << "wsm: couldn't start the WSM service\n"; return 1; }
+
+    auto progress = wsm::daemon::get("/api/setup/progress");
+    if (!term::json_bool(progress.body, "busy")) {
+        const auto state = runtime_state();
+        if (!state.empty() && state != "not_installed") {
+            std::cout << "The macOS runtime is already installed (" << state << "). Try: wsm shell\n";
+            return 0;
+        }
+        auto plan = wsm::daemon::get("/api/setup/plan", 120000);
+        if (!plan.reached) { std::cerr << "wsm: the WSM service didn't answer\n"; return 1; }
+        const auto& p = plan.body;
+        if (!term::json_bool(p, "whpx_ready")) {
+            std::cerr << "wsm: " << term::json_string(p, "whpx_problem") << "\n";
+            return 1;
+        }
+        const auto name = term::json_string(p, "macos_name");
+        std::cout << "Installing " << (name.empty() ? "macOS" : name) << "\n"
+                  << "  download:   " << gigabytes(term::json_number(p, "download_bytes")) << "\n"
+                  << "  disk:       " << gigabytes(term::json_number(p, "disk_needed_bytes")) << " needed, "
+                  << gigabytes(term::json_number(p, "free_bytes")) << " free on " << term::json_string(p, "drive")
+                  << " (" << term::json_string(p, "drive_kind") << ")\n"
+                  << "  storage:    " << term::json_string(p, "storage_path") << "\n"
+                  << "  estimate:   about " << term::json_number(p, "minutes") << " minutes\n";
+        if (term::json_bool(p, "emulated")) std::cout << "  note:       this PC runs macOS emulated; setup is much slower\n";
+        auto begin = wsm::daemon::post("/api/setup/begin", "{\"license_accepted\":true}");
+        if (!term::json_bool(begin.body, "ok")) {
+            std::cerr << "wsm: setup didn't start: " << term::json_string(begin.body, "error") << "\n";
+            return 1;
+        }
+    } else {
+        std::cout << "Setup is already running; following its progress.\n";
+    }
+    std::cout << "(Ctrl+C stops following; setup continues in the WSM service.)\n";
+
+    std::string last;
+    for (;;) {
+        auto r = wsm::daemon::get("/api/setup/progress");
+        if (!r.reached) { std::cerr << "wsm: lost contact with the WSM service\n"; return 1; }
+        const auto state = term::json_string(r.body, "state");
+        const auto line = "[" + std::to_string(term::json_number(r.body, "percent")) + "%] " +
+                          term::json_string(r.body, "title") +
+                          (term::json_string(r.body, "detail").empty() ? "" : " - " + term::json_string(r.body, "detail"));
+        if (line != last) { std::cout << line << "\n" << std::flush; last = line; }
+        if (state == "ready") { std::cout << "macOS is ready. Try: wsm shell\n"; return 0; }
+        if (state == "failed") { std::cerr << "wsm: setup failed: " << term::json_string(r.body, "error") << "\n"; return 1; }
+        if (state == "idle" && !term::json_bool(r.body, "busy")) { std::cerr << "wsm: setup stopped\n"; return 1; }
+        Sleep(2000);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         print_usage();
@@ -39,6 +374,15 @@ int main(int argc, char** argv) {
     }
 
     std::string cmd = argv[1];
+
+    if (cmd == "help" || cmd == "--help" || cmd == "-h") { print_usage(); return 0; }
+    if (cmd == "shell") return cmd_shell();
+    if (cmd == "exec") return cmd_exec();
+    if (cmd == "start") return cmd_start();
+    if (cmd == "stop") return cmd_stop();
+    if (cmd == "status") return cmd_status();
+    if (cmd == "ssh-config") return cmd_ssh_config(argc, argv);
+    if (cmd == "setup") return cmd_setup(argc, argv);
 
     if (cmd == "snap-manager" && argc >= 3) {
         // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.
