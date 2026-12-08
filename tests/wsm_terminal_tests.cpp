@@ -95,6 +95,22 @@ int main() {
     CHECK(term::json_bool(status, "ok"));
     CHECK(!term::json_bool(status, "state"));
 
+    // Setup: an existing but unfinished runtime is resumed, never reported as installed.
+    using SA = term::SetupAction;
+    CHECK(term::setup_action(true, true, false) == SA::Follow);
+    CHECK(term::setup_action(true, false, false) == SA::Follow);
+    CHECK(term::setup_action(false, true, true) == SA::AlreadyInstalled);
+    CHECK(term::setup_action(false, true, false) == SA::Resume);
+    CHECK(term::setup_action(false, false, false) == SA::Begin);
+    CHECK(term::setup_ready_marker("D:\\Apps\\wsm") == "D:\\Apps\\wsm\\runtime\\config\\runtime-ready.json");
+
+    // reims-ctl sees the same VMs as wsmd.
+    const auto iso = term::reims_ctl_environment("D:\\W", true);
+    CHECK(iso.size() == 3 && iso[0].first == "XDG_DATA_HOME" && iso[0].second == "D:\\W\\runtime");
+    CHECK(iso[1].second == "D:\\W\\cache" && iso[2].first == "REIMS_CTL_CONFIG_DIR" &&
+          iso[2].second == "D:\\W\\runtime\\config\\reims-ctl");
+    CHECK(term::reims_ctl_environment("D:\\W", false).size() == 2);
+
     // SSH sessions: connections owned by wsmd's own children don't count.
     const uint32_t wsmd = 100;
     const std::unordered_map<uint32_t, uint32_t> parents = {

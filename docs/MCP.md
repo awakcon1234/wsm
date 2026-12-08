@@ -51,6 +51,10 @@ claude mcp add wsm -- "C:\Users\<you>\AppData\Local\Programs\WSM\bin\wsm.exe" mc
 
 The macOS runtime must be installed first. Install it with `wsm setup --accept-macos-license`, or
 have the agent call `runtime` with `action=setup` after you have accepted Apple's macOS licence.
+If an earlier setup stopped part-way, either one continues it on the existing disk. Other tools
+refuse to start the runtime until setup has finished. VM settings such as the graphics device
+are changed with `wsm reims-ctl` (see [Terminal mode](TERMINAL.md#vm-settings)), which an agent
+can run through `host_shell`.
 
 ## Tools
 

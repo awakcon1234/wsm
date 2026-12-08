@@ -16,13 +16,14 @@ wsm stop
 
 | Command | What it does |
 | --- | --- |
-| `wsm setup --accept-macos-license` | Runs the same automated setup as the setup window and prints its progress. Ctrl+C stops following; setup continues in the WSM service. |
+| `wsm setup --accept-macos-license` | Runs the same automated setup as the setup window and prints its progress. If an earlier setup stopped part-way, it continues on the existing disk and installer. Ctrl+C stops following; setup continues in the WSM service. |
 | `wsm start` | Starts or resumes the runtime and waits until macOS accepts SSH. |
 | `wsm stop` | Shuts macOS down and stops the runtime. |
 | `wsm status` | Service and runtime state, SSH port, open SSH sessions, app windows and resources. Exit code 0 only when ready. |
 | `wsm shell [--cd <dir> \| --home] [-c <script>]` | Interactive login zsh, or a zsh script with `-c`. |
 | `wsm exec [--cd <dir> \| --home] [--] <cmd> [args...]` | Runs one command with its arguments preserved exactly (no shell expansion; use `wsm exec sh -c '...'` for pipes). |
 | `wsm ssh-config [alias]` | Prints a `~/.ssh/config` block so plain `ssh wsm`, `scp`, `rsync` and editors' remote-SSH work too. |
+| `wsm reims-ctl <args...>` | Runs WSM's copy of `reims-ctl`, the program that defines and runs the VM, on WSM's own VM (`wsm-default`). See [VM settings](#vm-settings). |
 
 Commands start the WSM service and the runtime when needed.
 
@@ -46,6 +47,27 @@ WSM pauses the runtime a few minutes after the last app window closes. SSH conne
 runtime that WSM did not open itself (`wsm shell`, `wsm exec`, plain ssh, editors) count as
 activity, so a build is not frozen part-way. To turn pausing off entirely, create an empty file
 `runtime\config\no-autopause` in the WSM folder.
+
+## VM settings
+
+WSM's VM is managed by `reims-ctl`. Run it through `wsm reims-ctl`: WSM keeps the VM, its
+downloads and (on installations since registries were isolated) the list of VMs in its own folder,
+and `wsm reims-ctl` sets up the same environment as the WSM service. Run on its own,
+`reims-ctl` reports "no VM named wsm-default".
+
+```powershell
+wsm reims-ctl show wsm-default
+wsm stop
+wsm reims-ctl set wsm-default --graphics vmware-svga   # no GPU acceleration
+wsm reims-ctl set wsm-default --graphics reims-vgpu    # WSM's GPU device (the default)
+```
+
+Most settings need the VM stopped. Don't change the VM while setup is running: setup starts and
+stops it itself.
+
+`--graphics vmware-svga` gets macOS working on a host GPU that WSM's graphics don't support yet
+(the VM's log shows the device being lost). macOS then has no GPU acceleration, and apps that need
+Metal, such as the iOS Simulator, don't run.
 
 ## Xcode
 

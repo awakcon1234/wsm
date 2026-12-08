@@ -158,4 +158,36 @@ inline bool json_bool(const std::string& json, const std::string& key) {
     return json.find("\"" + key + "\":true") != std::string::npos;
 }
 
+// wsmd writes this file when setup has finished. Until then, a runtime that exists (state other
+// than not_installed) holds an unfinished install: only setup may continue it, and it must not be
+// booted as a runtime.
+inline std::string setup_ready_marker(const std::string& root) {
+    return root + "\\runtime\\config\\runtime-ready.json";
+}
+
+enum class SetupAction {
+    Follow,            // setup is running: follow its progress
+    AlreadyInstalled,  // setup finished earlier: nothing to do
+    Resume,            // an unfinished install exists: setup continues it
+    Begin,             // nothing yet: a fresh setup
+};
+
+inline SetupAction setup_action(bool busy, bool runtime_exists, bool setup_finished) {
+    if (busy) return SetupAction::Follow;
+    if (setup_finished) return SetupAction::AlreadyInstalled;
+    return runtime_exists ? SetupAction::Resume : SetupAction::Begin;
+}
+
+// The environment wsmd gives reims-ctl, so `wsm reims-ctl` controls the same VMs: data and cache
+// under WSM's folder, and (installations made since registries were isolated) WSM's own registry.
+inline std::vector<std::pair<std::string, std::string>> reims_ctl_environment(const std::string& root,
+                                                                              bool isolated_registry) {
+    std::vector<std::pair<std::string, std::string>> env = {
+        {"XDG_DATA_HOME", root + "\\runtime"},
+        {"XDG_CACHE_HOME", root + "\\cache"},
+    };
+    if (isolated_registry) env.push_back({"REIMS_CTL_CONFIG_DIR", root + "\\runtime\\config\\reims-ctl"});
+    return env;
+}
+
 } // namespace wsm::terminal

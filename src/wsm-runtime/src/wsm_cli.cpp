@@ -11,6 +11,7 @@
 #include "wsm/ssh_port.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
+#include "wsm/reims_registry.hpp"
 #include "wsm/terminal.hpp"
 #include "wsm/version.hpp"
 
@@ -38,6 +39,7 @@ static void print_usage() {
               << "      opts: --cd <macOS dir> | --home   (default: this Windows folder, under ~/Windows)\n"
               << "  wsm ssh-config [alias]  Print a ~/.ssh/config block (ssh, scp, rsync, editors)\n"
               << "  wsm repair-access [--force]   New SSH key for this account/PC (portable folder moved)\n"
+              << "  wsm reims-ctl <args...>   WSM's reims-ctl on its VMs (e.g. set wsm-default --graphics vmware-svga)\n"
               << "\n"
               << "AI agents:\n"
               << "  wsm mcp [--only=a,b] [--disable=a,b]   Model Context Protocol server on stdio (docs/MCP.md)\n"
@@ -161,6 +163,11 @@ static int run_ssh(const TerminalTarget& t, bool tty, const std::string& remote,
     return static_cast<int>(code);
 }
 
+static bool setup_finished() {
+    std::error_code ec;
+    return std::filesystem::exists(term::setup_ready_marker(wsm::core::resolve_wsm_root()), ec);
+}
+
 static std::string runtime_state(std::string* status_json = nullptr) {
     auto r = wsm::daemon::get("/api/vm/status", 15000);
     if (!r.reached) return {};
@@ -177,6 +184,11 @@ static bool ensure_runtime(const TerminalTarget& t, bool announce) {
     std::string state = runtime_state();
     if (state == "not_installed") {
         std::cerr << "wsm: the macOS runtime isn't installed. Run: wsm setup --accept-macos-license\n";
+        return false;
+    }
+    if (!setup_finished()) {
+        // Booting an unfinished install as a runtime would interfere with setup.
+        std::cerr << "wsm: macOS setup hasn't finished. Run: wsm setup --accept-macos-license\n";
         return false;
     }
     if (state == "ready") return true;
@@ -340,12 +352,21 @@ static int cmd_setup(int argc, char** argv) {
     if (!wsm::daemon::ensure_service()) { std::cerr << "wsm: couldn't start the WSM service\n"; return 1; }
 
     auto progress = wsm::daemon::get("/api/setup/progress");
-    if (!term::json_bool(progress.body, "busy")) {
-        const auto state = runtime_state();
-        if (!state.empty() && state != "not_installed") {
-            std::cout << "The macOS runtime is already installed (" << state << "). Try: wsm shell\n";
-            return 0;
+    const auto state = runtime_state();
+    const auto action = term::setup_action(term::json_bool(progress.body, "busy"),
+                                           !state.empty() && state != "not_installed", setup_finished());
+    if (action == term::SetupAction::AlreadyInstalled) {
+        std::cout << "The macOS runtime is already installed (" << state << "). Try: wsm shell\n";
+        return 0;
+    }
+    if (action == term::SetupAction::Resume) {
+        std::cout << "Continuing the unfinished macOS setup (the installer and disk are kept).\n";
+        auto begin = wsm::daemon::post("/api/setup/begin", "{\"license_accepted\":true}");
+        if (!term::json_bool(begin.body, "ok")) {
+            std::cerr << "wsm: setup didn't start: " << term::json_string(begin.body, "error") << "\n";
+            return 1;
         }
+    } else if (action == term::SetupAction::Begin) {
         auto plan = wsm::daemon::get("/api/setup/plan", 120000);
         if (!plan.reached) { std::cerr << "wsm: the WSM service didn't answer\n"; return 1; }
         const auto& p = plan.body;
@@ -371,6 +392,36 @@ static int cmd_setup(int argc, char** argv) {
         std::cout << "Setup is already running; following its progress.\n";
     }
     return follow_setup_progress();
+}
+
+// Runs WSM's reims-ctl (VM settings such as --graphics, --cpus, --memory) with the environment
+// wsmd gives it, so it sees WSM's VMs: without that it reports "no VM named wsm-default".
+static int cmd_reims_ctl() {
+    const std::string root = wsm::core::resolve_wsm_root();
+    const std::string exe = root + "\\cache\\cargo\\bin\\reims-ctl.exe";
+    std::error_code ec;
+    if (!std::filesystem::exists(exe, ec)) {
+        std::cerr << "wsm: reims-ctl isn't installed yet (" << exe << "). Run: wsm setup --accept-macos-license\n";
+        return 1;
+    }
+    for (const auto& [name, value] : term::reims_ctl_environment(root, wsm::runtime::should_isolate_reims_registry(root)))
+        SetEnvironmentVariableW(wide_of(name).c_str(), wide_of(value).c_str());
+    const auto args = utf8_argv();
+    std::string line = term::windows_quote(exe);
+    for (size_t i = 2; i < args.size(); ++i) line += " " + term::windows_quote(args[i]);
+    std::wstring wline = wide_of(line);
+    STARTUPINFOW si{}; si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, wline.data(), nullptr, nullptr, TRUE, 0, nullptr, wide_of(root).c_str(), &si, &pi)) {
+        std::cerr << "wsm: couldn't run reims-ctl (error " << GetLastError() << ")\n";
+        return 1;
+    }
+    SetConsoleCtrlHandler(ignore_console_break, TRUE);   // Ctrl+C goes to reims-ctl
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
 }
 
 // Prints setup (or repair) progress from wsmd until it ends. 0 on success.
@@ -456,6 +507,7 @@ int main(int argc, char** argv) {
     if (cmd == "start") return cmd_start();
     if (cmd == "stop") return cmd_stop();
     if (cmd == "status") return cmd_status();
+    if (cmd == "reims-ctl") return cmd_reims_ctl();
     if (cmd == "ssh-config") return cmd_ssh_config(argc, argv);
     if (cmd == "setup") return cmd_setup(argc, argv);
     if (cmd == "repair-access") return cmd_repair_access(argc, argv);

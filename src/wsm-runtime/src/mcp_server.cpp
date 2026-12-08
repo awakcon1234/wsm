@@ -459,6 +459,11 @@ void invalidate_ready() {
 
 void note_activity() { g_last_activity = GetTickCount64(); }
 
+static bool setup_finished() {
+    std::error_code ec;
+    return std::filesystem::exists(wsm::terminal::setup_ready_marker(wsm_root()), ec);
+}
+
 void ensure_runtime(CallContext* ctx) {
     std::lock_guard<std::mutex> l(g_ready_mu);
     if (GetTickCount64() < g_ready_until) return;
@@ -467,6 +472,9 @@ void ensure_runtime(CallContext* ctx) {
     if (state == "not_installed")
         throw ToolError("The macOS runtime isn't installed yet: call the runtime tool with action=setup "
                         "(after the user accepts the macOS license).");
+    if (!setup_finished())
+        throw ToolError("macOS setup hasn't finished: call the runtime tool with action=setup to continue it, "
+                        "or action=setup_progress to follow a setup that is running.");
     if (state != "ready" && state != "waiting_for_guest" && state != "setup_attention") {
         if (ctx) ctx->report(state == "paused" ? "Resuming the macOS runtime" : "Starting the macOS runtime");
         auto r = wsm::daemon::post("/api/vm/start", {}, 15 * 60 * 1000);
@@ -796,10 +804,13 @@ static ToolResult tool_runtime(const Value& a, CallContext& ctx) {
                             "(https://www.apple.com/legal/sla/). Ask the user to read and accept it, then call again with "
                             "license_accepted=true.");
         Value progress = parse_or_text(wsm::daemon::get("/api/setup/progress").body);
-        if (!progress.get_bool("busy")) {
-            const std::string state = daemon_state();
-            if (!state.empty() && state != "not_installed")
-                return ToolResult::text("The macOS runtime is already installed (state: " + state + ").");
+        const std::string state = daemon_state();
+        const auto next = wsm::terminal::setup_action(progress.get_bool("busy"),
+                                                      !state.empty() && state != "not_installed", setup_finished());
+        if (next == wsm::terminal::SetupAction::AlreadyInstalled)
+            return ToolResult::text("The macOS runtime is already installed (state: " + state + ").");
+        if (next != wsm::terminal::SetupAction::Follow) {
+            // Begin also continues an unfinished install on the existing disk.
             auto r = wsm::daemon::post("/api/setup/begin", "{\"license_accepted\":true}", 120000);
             Value v = parse_or_text(r.body);
             if (!v.get_bool("ok")) throw ToolError("Setup didn't start: " + v.get_string("error", r.body));
