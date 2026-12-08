@@ -69,10 +69,19 @@ jobs:
           Expand-Archive -LiteralPath "$env:RUNNER_TEMP/webview2.zip" -DestinationPath third_party/webview2
 
       - name: Configure
-        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 -DWSM_VERSION=${{ steps.version.outputs.version }} -DWSM_UPDATE_REPO=${{ github.repository }}
+        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 "-DWSM_VERSION=${{ steps.version.outputs.version }}" "-DWSM_UPDATE_REPO=${{ github.repository }}"
 
       - name: Build native targets
         run: cmake --build build/release --config Release --parallel
+
+      - name: Check the built version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $exe = if (Test-Path 'build/release/bin/Release/wsm.exe') { 'build/release/bin/Release/wsm.exe' } else { 'build/release/bin/wsm.exe' }
+          $built = (& $exe --version | Out-String).Trim()
+          if ($built -ne $env:VERSION) { throw "wsm.exe reports version '$built', expected '$env:VERSION'" }
+          Write-Host "wsm.exe --version: $built"
 
       - name: Run headless tests
         run: ctest --test-dir build/release -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_terminal_tests|wsm_portable_tests|wsm_mcp_tests)$"

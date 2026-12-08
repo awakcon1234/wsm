@@ -12,6 +12,7 @@
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
 #include "wsm/terminal.hpp"
+#include "wsm/version.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -25,7 +26,7 @@
 #include <vector>
 
 static void print_usage() {
-    std::cout << "WSM — Windows Subsystem for macOS (CLI v0.1.0)\n"
+    std::cout << "WSM — Windows Subsystem for macOS " << wsm::kWsmVersion << "\n"
               << "Usage:\n"
               << "Terminal mode (no app windows; like WSL):\n"
               << "  wsm setup --accept-macos-license   Install the macOS runtime without the setup window\n"
@@ -42,6 +43,7 @@ static void print_usage() {
               << "  wsm mcp [--only=a,b] [--disable=a,b]   Model Context Protocol server on stdio (docs/MCP.md)\n"
               << "\n"
               << "Host and apps:\n"
+              << "  wsm --version          Print the WSM version\n"
               << "  wsm doctor             Probe WHPX, Vulkan/GPU, storage, and host readiness\n"
               << "  wsm vm-cmd              Print the configured QEMU WHPX + reims-vgpu command\n"
               << "  wsm inspect <path>      Inspect a macOS .app bundle or Mach-O binary\n"
@@ -448,6 +450,7 @@ int main(int argc, char** argv) {
     std::string cmd = argv[1];
 
     if (cmd == "help" || cmd == "--help" || cmd == "-h") { print_usage(); return 0; }
+    if (cmd == "version" || cmd == "--version" || cmd == "-v") { std::cout << wsm::kWsmVersion << "\n"; return 0; }
     if (cmd == "shell") return cmd_shell();
     if (cmd == "exec") return cmd_exec();
     if (cmd == "start") return cmd_start();
