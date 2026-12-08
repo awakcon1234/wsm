@@ -10,6 +10,15 @@ if(MSVC)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 endif()
 
+# Release builds (.github/workflows/release.yml) set these: the version shown and compared by the
+# updater, and the GitHub repository whose latest release the updater installs.
+set(WSM_VERSION "" CACHE STRING "WSM version (empty: the one in wsm/version.hpp)")
+set(WSM_UPDATE_REPO "awakcon1234/wsm" CACHE STRING "GitHub owner/repo the updater checks for releases")
+if(WSM_VERSION)
+    add_compile_definitions(WSM_VERSION_STRING="${WSM_VERSION}")
+endif()
+add_compile_definitions(WSM_UPDATE_REPO="${WSM_UPDATE_REPO}")
+
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")

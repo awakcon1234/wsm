@@ -97,7 +97,7 @@ The AMD/ARM support changes were developer-tested on an Intel PC; real AMD and A
 
 ### Installation
 
-1. Download [WSM-Setup-0.2.6.exe](https://github.com/mxhm11cr/WSM/releases/download/v0.2.6/WSM-Setup-0.2.6.exe).
+1. Download `WSM-Setup-<version>.exe` from this fork's [releases](https://github.com/awakcon1234/wsm/releases) (or the `-portable.zip` for [portable mode](docs/PORTABLE.md)). Upstream WSM is at [mxhm11cr/WSM](https://github.com/mxhm11cr/WSM/releases).
 2. Run the installer and choose where to install WSM.
 3. Open WSM and follow the setup wizard to prepare the macOS runtime.
 4. Add a supported app or choose a built-in app from the library, then launch it from WSM or its shortcut.
@@ -208,6 +208,8 @@ The macOS runtime needs to start after a full shutdown. Opening an app while it 
 ## Building from source
 
 The native components use C++20, CMake, MSVC and WebView2. Extract the Microsoft.Web.WebView2 SDK into `third_party/webview2`, or configure `-DWSM_WEBVIEW2_DIR=<SDK directory>`. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
+
+Releases: push a tag `v<version>` (or run the **WSM Release** workflow by hand) and [.github/workflows/release.yml](.github/workflows/release.yml) builds the installer, a zip and a portable zip and publishes them. The runtime programs (QEMU with WSM's patches, reims-ctl) come from a pinned, checksum-verified upstream WSM installer. The version must be newer than the installed one for WSM's updater to offer it; the updater checks this repository (CMake `WSM_UPDATE_REPO`).
 
 ## Contributing, support and security
 

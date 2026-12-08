@@ -19,7 +19,12 @@ namespace wsm::runtime {
 namespace {
 
 constexpr const wchar_t* kHost = L"api.github.com";
-constexpr const wchar_t* kLatestPath = L"/repos/mxhm11cr/WSM/releases/latest";
+#ifndef WSM_UPDATE_REPO
+#define WSM_UPDATE_REPO "awakcon1234/wsm"
+#endif
+#define WSM_WIDE2(x) L##x
+#define WSM_WIDE(x) WSM_WIDE2(x)
+constexpr const wchar_t* kLatestPath = L"/repos/" WSM_WIDE(WSM_UPDATE_REPO) L"/releases/latest";
 constexpr const char* kWingetId = "mxhm11cr.WSM";
 
 int64_t unix_now() {

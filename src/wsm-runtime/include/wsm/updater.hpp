@@ -1,7 +1,7 @@
 #pragma once
 // Updates for WSM itself.
 //
-// Once a day (and when Settings asks) the newest release of github.com/mxhm11cr/WSM is read.
+// Once a day (and when Settings asks) the newest release of the GitHub repository WSM_UPDATE_REPO (CMake) is read.
 // Installing an update:
 //   - WSM installed with winget: `winget upgrade --id mxhm11cr.WSM` (winget verifies the
 //     installer against its manifest);
