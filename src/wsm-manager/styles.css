@@ -422,3 +422,15 @@ dialog::backdrop { background: rgba(8, 10, 18, .45); }
 }
 .card h2 small { font-weight: 400; color: var(--ink-3); margin-left: 4px; font-size: var(--t-xs); }
 .input[aria-invalid="true"] { border-color: var(--bad); }
+
+/* Agent jobs (jobs.js draws the view; these map its colors to the manager's theme). */
+#jobs-root {
+  --wj-text: var(--ink); --wj-muted: var(--ink-3); --wj-card: var(--card); --wj-sunken: var(--sunken);
+  --wj-line: var(--line); --wj-line-strong: var(--line-strong); --wj-hover: var(--hover);
+  --wj-accent: var(--accent); --wj-accent-soft: var(--accent-soft); --wj-ok: var(--ok); --wj-bad: var(--bad); --wj-warn: var(--warn);
+  --wj-mono: var(--mono);
+  --wj-height: calc(100vh - 190px); --wj-log-height: max(260px, calc(100vh - 470px));
+  font-family: var(--font);
+}
+#jobs-root .btn .wj-i { width: 13px; height: 13px; }
+#jobs-root .wj-iconbtn { width: 27px; padding: 0; }

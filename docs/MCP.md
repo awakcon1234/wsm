@@ -92,6 +92,10 @@ gives every option.
 - Output goes to a log in macOS and can be read incrementally by byte offset.
 - `wait` can stop as soon as the output matches a regular expression, such as `Server started`.
 - Jobs survive client disconnects.
+- People can watch them: **Agent jobs** in the WSM window and the **Jobs** tab of
+  [wsm remote](REMOTE.md) list every job (running, finished, lost) with its command, directory,
+  times and exit code, and stream its output as it is written. From there a job can also be
+  stopped or removed. The jobs stay in macOS (`~/.wsm-mcp/jobs/<id>/`) until `remove`.
 
 ### Files
 

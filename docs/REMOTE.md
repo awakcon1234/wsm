@@ -126,6 +126,12 @@ ssh -L 17430:127.0.0.1:17430 you@windows-pc     # then open http://127.0.0.1:174
   the PC. The page does the same by itself when frames keep arriving but none was shown for a
   second (counted as a stall under **recovery**).
 - **Agent**: how to connect an MCP client, and a console for listing and calling tools.
+- **Jobs**: the background jobs agents started with the MCP `job` tool (also `xcode`,
+  `simulator` and `logs` with `background=true`): state, command, directory, start and end, exit
+  code, and the output streamed while it is written (colors kept, progress lines redrawn in place).
+  **Stop** sends SIGTERM (then SIGKILL after 5 s); **Remove** and **Clear finished** delete jobs
+  and their output from the Mac. A dot on the tab means a job is running. Watching doesn't keep
+  the Mac awake; while it is asleep the last known list shows.
 - **Info**: runtime state, start / sleep / shut down, and a switch for the Mac's Dock.
 
 The runtime stays awake while someone is watching. If it is asleep or stopped, start it from **Info**.
@@ -168,3 +174,10 @@ and `DELETE /mcp` ends nothing, since the server keeps no per-session state.
 `https_lan_urls`; **Start with WSM** is the file
 `runtime\config\remote-autostart` (`<bind> <port>`). Its console output goes to
 `runtime\logs\remote.log`. Quitting WSM from the tray stops it.
+
+The Jobs tab and the WSM window's **Agent jobs** view use `wsmd`'s `GET /api/mcp/jobs`,
+`GET /api/mcp/jobs/output?id=&offset=&max=` (offset `-1`: the last `max` bytes),
+`POST /api/mcp/jobs/stop` `{id, signal?}` and `POST /api/mcp/jobs/remove` `{id | "finished"}`;
+the remote server forwards them. `wsmd` reads macOS over its persistent ssh session, without
+waking the runtime or keeping it awake (`include/wsm/mcp_jobs.hpp`). Both pages share
+`src/wsm-remote/jobs.js` (the WSM window loads it as `/ui/jobs.js`).

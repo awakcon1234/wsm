@@ -222,7 +222,7 @@ function renderStatus() {
 $("side-toggle").onclick = toggleRuntime;
 
 // ---------- navigation ----------
-const VIEWS = ["apps", "monitor", "remote", "settings"];
+const VIEWS = ["apps", "monitor", "jobs", "remote", "settings"];
 const views = {};                                   // name -> { show(), hide() }, filled by the other scripts
 function setView(name, { replace = true } = {}) {
   if (!VIEWS.includes(name)) name = "apps";

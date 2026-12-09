@@ -480,3 +480,20 @@ summary { cursor: pointer; font-weight: 600; border-radius: 6px; }
   *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
   .spinner { animation-duration: .8s !important; }
 }
+
+/* Jobs tab (jobs.js draws it; these map its colors to this page's theme) */
+#jobs-root {
+  margin-top: 12px;
+  --wj-text: var(--text); --wj-muted: var(--muted); --wj-card: var(--card); --wj-sunken: var(--bg);
+  --wj-line: var(--line); --wj-line-strong: var(--line-strong); --wj-hover: var(--card-hover);
+  --wj-accent: var(--accent); --wj-accent-soft: var(--accent-soft); --wj-accent-text: var(--accent-text);
+  --wj-ok: var(--ok); --wj-bad: var(--bad); --wj-warn: var(--warn); --wj-mono: var(--mono);
+  --wj-log-height: max(220px, calc(100dvh - 330px - var(--kb)));
+}
+#jobs-root button.icon { min-height: 30px; min-width: 30px; padding: 5px; }
+#jobs-root .wj-i { width: 17px; height: 17px; }
+@media (min-width: 1100px) { body.panel-wide { --panel-w: 560px; } }   /* docked: still leaves the desktop 540 px */
+@media (max-width: 899px) { body.panel-wide .panel { width: min(560px, 100vw); } }
+.tabs button { position: relative; }
+.tab-badge { position: absolute; top: 5px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+.tabs button.on .tab-badge { display: none; }

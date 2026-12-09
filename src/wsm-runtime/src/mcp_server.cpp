@@ -992,9 +992,12 @@ static ToolResult tool_job(const Value& a, CallContext& ctx) {
                " >> \"$D/output.log\" 2>&1 < /dev/null\n"
                "echo $? > \"$D/exit.tmp\" && mv \"$D/exit.tmp\" \"$D/exit\"\n";
         const std::string name = a.get_string("name");
+        // name, command, cwd, shell, sudo and started are what the Jobs views show (mcp_jobs.hpp).
         const std::string launch =
             "D=" + D + "; mkdir -p \"$D\" && cat > \"$D/run.sh\" && : > \"$D/output.log\"\n"
-            "printf %s " + q(name) + " > \"$D/name\"; printf %s " + q(command.substr(0, 4000)) + " > \"$D/command\"; date +%s > \"$D/started\"\n"
+            "printf %s " + q(name) + " > \"$D/name\"; printf %s " + q(command.substr(0, 8000)) + " > \"$D/command\"\n"
+            "printf %s " + q(cwd) + " > \"$D/cwd\"; printf %s " + q(a.get_string("shell", "zsh")) + " > \"$D/shell\"\n"
+            "printf %s " + std::string(a.get_bool("sudo") ? "1" : "0") + " > \"$D/sudo\"; date +%s > \"$D/started\"\n"
             "cd \"$HOME\"; nohup /bin/zsh -l \"$D/run.sh\" > /dev/null 2>&1 < /dev/null &\n"
             "echo $! > \"$D/pid\"; echo ok\n";
         GuestOptions o;

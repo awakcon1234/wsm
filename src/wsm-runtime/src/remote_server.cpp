@@ -1650,6 +1650,13 @@ void handle(Conn* s, const std::string& peer) {
             if (!read_body(r, body, 8u << 20) || !Value::parse(body, a)) { respond_error(s, 400, "Bad request"); return; }
             if (set_guest_clipboard(a.get_string("text"))) respond_json(s, obj({{"ok", true}}));
             else respond_error(s, 502, "Can't set the Mac's clipboard");
+        } else if (p.rfind("/api/mcp/jobs", 0) == 0 && (r.method == "GET" || r.method == "POST")) {
+            // The Jobs tab: wsmd reads them over its persistent ssh session (fast, never wakes macOS).
+            std::string body;
+            if (r.method == "POST" && !read_body(r, body, 64 * 1024)) { respond_error(s, 400, "Bad request"); return; }
+            const auto resp = wsm::daemon::request(r.method, r.query.empty() ? p : p + "?" + r.query, body, 45000);
+            if (!resp.reached) respond_error(s, 502, "The WSM service didn't answer");
+            else respond(s, resp.status ? resp.status : 502, resp.body);
         } else if (p == "/api/files" && r.method == "GET") files_list(r);
         else if (p == "/api/files/download" && r.method == "GET") files_download(r);
         else if (p == "/api/files/upload" && r.method == "POST") files_upload(r);

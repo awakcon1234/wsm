@@ -1261,13 +1261,41 @@ if (!document.fullscreenEnabled && !root.requestFullscreen) $("btn-fs").hidden =
 // ------------------------------------------------------------------------------------ panel
 
 const DOCK_WIDTH = 900;    // from here up the panel sits beside the desktop instead of over it
-const TABS = ["clipboard", "files", "stream", "agent", "info"];
+const TABS = ["clipboard", "files", "stream", "agent", "jobs", "info"];
 let currentTab = TABS.includes(prefs.panel) ? prefs.panel : "clipboard";
+
+// Jobs tab: background jobs agents started over MCP, with their live output (jobs.js).
+async function jobsRequest(method, path, body) {
+  const init = { method, credentials: "same-origin" };
+  if (method === "POST") { init.headers = { "Content-Type": "application/json" }; init.body = JSON.stringify(body ?? {}); }
+  let r;
+  try { r = await fetch(path, init); } catch { return { status: 0, ok: false, body: {} }; }
+  // 401: the page's own session checks show the sign-in (this also runs in the background).
+  if (r.status === 401) return { status: 401, ok: false, body: { error: "Signed out" } };
+  let b = null;
+  try { b = await r.json(); } catch { b = null; }
+  return { status: r.status, ok: r.ok, body: b || {} };
+}
+const jobsView = window.WsmJobs?.mount($("jobs-root"), {
+  request: jobsRequest,
+  compact: true,
+  buttonClass: "ghost icon",
+  dangerClass: "danger",
+  confirm: ({ title, body, action, danger }) => ask({ title, text: body, ok: action, danger }),
+  toast: (msg) => toast(msg),
+  onSummary: ({ running }) => {
+    const badge = $("jobs-badge");
+    badge.hidden = !running;
+    badge.title = `${running} running`;
+  },
+});
 
 function showTab(name) {
   currentTab = name;
   prefs.panel = name;
   savePrefs();
+  document.body.classList.toggle("panel-wide", name === "jobs");
+  if (name === "jobs") jobsView?.show(); else jobsView?.hide();
   for (const s of panel.querySelectorAll("[data-section]")) s.hidden = s.dataset.section !== name;
   for (const t of panel.querySelectorAll("[data-tab]")) {
     const on = t.dataset.tab === name;
@@ -1302,6 +1330,7 @@ function closePanel() {
   $("btn-panel").classList.remove("on");
   prefs.panelOpen = false;
   savePrefs();
+  jobsView?.hide();
   focusDesktop();
 }
 function togglePanel() { if (panel.classList.contains("open")) closePanel(); else openPanel(); }

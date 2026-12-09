@@ -13,6 +13,7 @@
       <symbol id="i-apps" viewBox="0 0 20 20"><rect x="3" y="3" width="5.5" height="5.5" rx="1.5"/><rect x="11.5" y="3" width="5.5" height="5.5" rx="1.5"/><rect x="3" y="11.5" width="5.5" height="5.5" rx="1.5"/><rect x="11.5" y="11.5" width="5.5" height="5.5" rx="1.5"/></symbol>
       <symbol id="i-monitor" viewBox="0 0 20 20"><path d="M2.5 10h3.2l2-5 3.4 10 2.2-5h4.2"/></symbol>
       <symbol id="i-remote" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2.4 2.2 2.4 11.800 0 14M10 3c-2.400 2.200-2.400 11.800 0 14"/></symbol>
+      <symbol id="i-jobs" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M6 8l2.500 2.500L6 13M10.500 13H14"/></symbol>
       <symbol id="i-settings" viewBox="0 0 20 20"><path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/></symbol>
       <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
       <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.200"/><path d="M10.200 10.200L13.500 13.500"/></symbol>
@@ -33,6 +34,7 @@
       <div class="nav" role="tablist" aria-orientation="vertical">
         <button class="nav-item" role="tab" data-view="apps" aria-selected="true"><svg><use href="#i-apps"/></svg><span>Apps</span><span class="nav-meta" id="nav-apps-count"></span></button>
         <button class="nav-item" role="tab" data-view="monitor" aria-selected="false"><svg><use href="#i-monitor"/></svg><span>Monitor</span><span class="nav-meta" id="nav-monitor-meta"></span></button>
+        <button class="nav-item" role="tab" data-view="jobs" aria-selected="false"><svg><use href="#i-jobs"/></svg><span>Agent jobs</span><span class="nav-meta" id="nav-jobs-meta"></span></button>
         <button class="nav-item" role="tab" data-view="remote" aria-selected="false"><svg><use href="#i-remote"/></svg><span>Remote access</span><span class="nav-meta" id="nav-remote-meta"></span></button>
         <button class="nav-item" role="tab" data-view="settings" aria-selected="false"><svg><use href="#i-settings"/></svg><span>Settings</span><span class="nav-meta" id="nav-settings-meta"></span></button>
       </div>
@@ -175,6 +177,19 @@
             </header>
             <pre class="log" id="log-pre" tabindex="0" aria-label="Recent runtime log">Loading…</pre>
           </article>
+        </div>
+      </section>
+
+      <!-- ───────── Agent jobs ───────── -->
+      <section class="view" id="view-jobs" data-view="jobs" aria-labelledby="jobs-title" hidden>
+        <header class="view-head">
+          <div>
+            <h1 id="jobs-title">Agent jobs</h1>
+            <p class="view-sub">Background commands AI agents run in macOS over MCP: builds, tests, app consoles. Live output, newest first.</p>
+          </div>
+        </header>
+        <div class="view-body">
+          <div id="jobs-root"></div>
         </div>
       </section>
 
@@ -517,5 +532,7 @@
   <script src="/ui/settings.js"></script>
   <script src="/ui/monitor.js"></script>
   <script src="/ui/remote.js"></script>
+  <script src="/ui/jobs.js"></script>
+  <script src="/ui/jobs-view.js"></script>
 </body>
 </html>

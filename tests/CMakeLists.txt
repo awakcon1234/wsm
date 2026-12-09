@@ -66,3 +66,7 @@ add_executable(wsm_remote_tls_tests wsm_remote_tls_tests.cpp ../src/wsm-runtime/
 target_include_directories(wsm_remote_tls_tests PRIVATE ../src/wsm-runtime/include)
 target_link_libraries(wsm_remote_tls_tests PRIVATE ws2_32 secur32 crypt32 ncrypt bcrypt)
 add_test(NAME wsm_remote_tls_tests COMMAND wsm_remote_tls_tests)
+
+add_executable(wsm_mcp_jobs_tests wsm_mcp_jobs_tests.cpp)
+target_include_directories(wsm_mcp_jobs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_mcp_jobs_tests COMMAND wsm_mcp_jobs_tests)

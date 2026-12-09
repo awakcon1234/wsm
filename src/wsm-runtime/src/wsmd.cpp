@@ -28,6 +28,7 @@
 #include "wsm/vm_guest_detect.hpp"
 #include "wsm/remote_control.hpp"
 #include "wsm/vm_metrics.hpp"
+#include "wsm/mcp_jobs.hpp"
 #include <shobjidl.h>
 
 #include <winsock2.h>
@@ -583,6 +584,10 @@ int main() {
     const std::string ui_dir = std::filesystem::exists(wsm_root + "\\src\\wsm-manager\\index.html")
         ? (wsm_root + "\\src\\wsm-manager")
         : (wsm_root + "\\ui");
+    // wsm remote's page; the manager also uses its Jobs view (jobs.js).
+    const std::string remote_web_dir = std::filesystem::exists(wsm_root + "\\src\\wsm-remote\\index.html")
+        ? (wsm_root + "\\src\\wsm-remote")
+        : (wsm_root + "\\remote");
 
     wsm::core::VmManager vm;
     wsm::core::VmConfig vm_cfg;
@@ -602,6 +607,11 @@ int main() {
     // Mac app windows on the Windows desktop (window list over SSH, pixels and input over QMP).
     wsm::runtime::WindowStreamer streamer(compositor, wsm_root);
     wsm::runtime::VmMetrics vm_metrics(runtime, streamer);  // GET /api/vm/metrics (Monitor view)
+    // /api/mcp/jobs: the MCP job tool's background jobs, for the Jobs views. Reads go over the
+    // persistent ssh session and don't count as activity (watching must not keep macOS awake).
+    wsm::mcp_jobs::Monitor jobs_monitor(
+        [&streamer](const std::string& cmd, std::string& out, uint32_t ms) { return streamer.quick(cmd, &out, ms, false); },
+        [&streamer](const std::string& cmd, std::string& out, uint32_t ms) { return streamer.guest_exec(cmd, &out, ms); });
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
     wsm::runtime::AppInstaller installer(wsm_root, runtime, streamer, apps, apps_mu);
     wsm::runtime::Updater updater(wsm_root);
@@ -1079,6 +1089,58 @@ int main() {
         std::istringstream iss(req);
         std::string method, path, query;
         iss >> method >> path;
+        if (path.rfind("/api/mcp/jobs", 0) == 0 && (method == "GET" || method == "POST")) {
+            // The Jobs views (manager and wsm remote). Answered on their own thread: a busy or
+            // booting Mac must not hold up the rest of the API. Never wakes macOS.
+            const auto rt = runtime.status().state;
+            const bool available = rt == wsm::runtime::RtState::Running;
+            std::thread([&jobs_monitor, client, req, method, path, available,
+                         rt_name = std::string(wsm::runtime::rt_state_name(rt))]() mutable {
+                std::string query;
+                if (auto q = path.find('?'); q != std::string::npos) { query = path.substr(q + 1); path = path.substr(0, q); }
+                auto param = [&](const std::string& key) {
+                    for (size_t p = 0; p <= query.size();) {
+                        size_t amp = query.find('&', p);
+                        if (amp == std::string::npos) amp = query.size();
+                        const std::string kv = query.substr(p, amp - p);
+                        const size_t eq = kv.find('=');
+                        if (kv.substr(0, eq) == key) return eq == std::string::npos ? std::string() : url_decode(kv.substr(eq + 1));
+                        p = amp + 1;
+                    }
+                    return std::string();
+                };
+                wsm::json::Value body;
+                if (method == "POST") wsm::json::Value::parse(extract_http_body(req), body);
+                int status = 200;
+                std::string json;
+                if (method == "GET" && path == "/api/mcp/jobs") {
+                    json = jobs_monitor.list(available, rt_name);
+                } else if (method == "GET" && path == "/api/mcp/jobs/output") {
+                    const std::string off = param("offset"), max = param("max");
+                    json = jobs_monitor.output(available, param("id"), off.empty() ? -1 : std::atoll(off.c_str()),
+                                               max.empty() ? 256 * 1024 : std::atoll(max.c_str()), status);
+                } else if (method == "POST" && path == "/api/mcp/jobs/stop") {
+                    json = jobs_monitor.stop(available, body.get_string("id"), body.get_string("signal", "TERM"),
+                                             body.get_bool("force", true), status);
+                } else if (method == "POST" && path == "/api/mcp/jobs/remove") {
+                    json = jobs_monitor.remove(available, body.get_string("id"), status);
+                } else {
+                    status = 404;
+                    json = "{\"ok\":false,\"error\":\"No such endpoint\"}";
+                }
+                const char* reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 404 ? "Not Found"
+                                   : status == 409 ? "Conflict" : status == 429 ? "Too Many Requests"
+                                   : status == 503 ? "Service Unavailable" : "Bad Gateway";
+                const std::string resp = http_response(status, reason, json);
+                for (size_t sent = 0; sent < resp.size();) {
+                    const int n = send(client, resp.data() + sent, static_cast<int>(resp.size() - sent), 0);
+                    if (n <= 0) break;
+                    sent += static_cast<size_t>(n);
+                }
+                closesocket(client);
+            }).detach();
+            continue;
+        }
         std::unique_lock<std::mutex> apps_lock(apps_mu);
         if (auto q = path.find('?'); q != std::string::npos) { query = path.substr(q + 1); path = path.substr(0, q); }
 
@@ -1228,6 +1290,10 @@ int main() {
                            : ext == ".svg" ? "image/svg+xml"
                            : ext == ".webp" ? "image/webp" : "application/octet-stream";
             resp = http_response(200, "OK", data, ct);
+        } else if (method == "GET" && path == "/ui/jobs.js") {
+            const std::string js = read_file_text(remote_web_dir + "\\jobs.js");
+            resp = js.empty() ? http_response(404, "Not Found", "jobs.js not found", "text/plain")
+                              : http_response(200, "OK", js, "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/ui/setup.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\setup.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/apps/icon") {
