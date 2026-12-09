@@ -10,6 +10,7 @@ add_library(wsm-appman STATIC
     src/app_installer.cpp
     src/webdav_server.cpp
     src/updater.cpp
+    src/vm_metrics.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -34,6 +35,9 @@ add_executable(wsm
     src/mcp_tools_gui.cpp
     src/mcp_tools_dev.cpp
     src/mcp_image.cpp
+    src/remote_server.cpp
+    src/remote_tls.cpp
+    src/h264_encoder.cpp
     src/runtime_password.cpp
 )
 target_link_libraries(wsm PRIVATE
@@ -43,6 +47,15 @@ target_link_libraries(wsm PRIVATE
     wsm-appman
     windowscodecs
     ole32
+    ws2_32
+    bcrypt
+    iphlpapi
+    mfplat
+    mfuuid
+    winmm
+    secur32
+    crypt32
+    ncrypt
 )
 
 add_executable(wsmd src/wsmd.cpp)
@@ -52,6 +65,7 @@ target_link_libraries(wsmd PRIVATE
     wsm-services
     wsm-appman
     ws2_32
+    bcrypt
 )
 
 add_executable(WsmManager WIN32 src/wsm_manager_launcher.cpp src/runtime_password.cpp)

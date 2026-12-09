@@ -69,6 +69,12 @@ public:
     void mount_share();
     // Reconnects the window watcher now (after the runtime resumes).
     void kick();
+    // Mac app windows on the Windows desktop (the default). Off: macOS stays on its own screen,
+    // used through `wsm remote` (or VNC): no Windows windows, no screen capture here, and the
+    // Dock shows. Apps opened from Windows still open, inside macOS. Kept in
+    // runtime\config\desktop-windows-off.
+    void set_desktop_windows(bool on);
+    bool desktop_windows() const noexcept { return desktop_windows_.load(); }
 
     bool watching() const noexcept { return watching_.load(); }
     bool desktop_ready() const noexcept { return watching_ && setup_detection_known_ && !setup_active_; }
@@ -177,6 +183,8 @@ private:
     std::string ppm_path_;
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> desktop_windows_{true};
+    void apply_dock_mode();   // Dock hidden (windows on Windows) or shown (macOS on its own screen)
     std::atomic<bool> watching_{false};
     std::atomic<bool> setup_active_{false};
     std::atomic<bool> setup_detection_known_{false};

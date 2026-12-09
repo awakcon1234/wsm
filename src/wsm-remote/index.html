@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b0c0f">
+<meta name="color-scheme" content="dark light">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>WSM Remote</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- Icons (inline: the page works offline) -->
+<svg class="sprite" aria-hidden="true">
+  <defs>
+    <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 9h6v6H9zM9 9V6.5A2.5 2.5 0 1 0 6.5 9H9zm6 0V6.5A2.5 2.5 0 1 1 17.5 9H15zm0 6v2.5a2.5 2.5 0 1 0 2.5-2.5H15zm-6 0v2.5A2.5 2.5 0 1 1 6.5 15H9z"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M6.5 14h.01M17.5 14h.01M10 14h4"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3"/><rect x="8.5" y="9" width="7" height="6" rx="1"/></symbol>
+    <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-6.5 6.5M10 20H4v-6M4 20l6.5-6.5"/></symbol>
+    <symbol id="i-fullscreen-exit" viewBox="0 0 24 24"><path d="M20 10h-6V4M14 10l6.5-6.5M4 14h6v6M10 14l-6.5 6.5"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M14.5 4.5v15"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3.5H7L10 10 9 4zM12 13.5V20"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2.5"/><path d="M9 5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v.5a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5zM9 12h6M9 16h4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.2a2 2 0 0 1 1.5.7l1 1.1a1 1 0 0 0 .75.35H18.5A2.5 2.5 0 0 1 21 9.65V16.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h6.5L19 9v9.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2zM13.5 3.5V9H19"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-stream" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h3M11 12h9M4 18h9M17 18h3"/><circle cx="16" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/></symbol>
+    <symbol id="i-agent" viewBox="0 0 24 24"><path d="M12 3.5l1.7 4.8 4.8 1.7-4.8 1.7L12 16.5l-1.7-4.8L5.5 10l4.8-1.7L12 3.5zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"/></symbol>
+    <symbol id="i-mac" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M9 20.5h6M12 16.5v4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15.5V4.5M7.5 9L12 4.5 16.5 9M5 19.5h14"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M13 5h6v6M19 5l-8 8M10 6H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6.5 7l.8 11a2 2 0 0 0 2 1.9h5.4a2 2 0 0 0 2-1.9L17.500 7M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-newfolder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.2a2 2 0 0 1 1.5.7l1 1.1a1 1 0 0 0 .75.35H18.5A2.5 2.5 0 0 1 21 9.65V16.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9zM12 10.5v5M9.500 13h5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.500 12a7.500 7.500 0 1 1-2.200-5.300M19.500 4.500v4h-4"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.500 6.500l4 4"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.500" y="8.500" width="11" height="11" rx="2"/><path d="M15.500 8.500V6.500a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="2.800"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.500A8 8 0 0 1 9.500 4a8 8 0 1 0 10.500 10.500z"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.500v8M7 6.500a7.500 7.500 0 1 0 10 0"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.500v13l10.500-6.500L8 5.500z"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4l9 15.500H3L12 4zM12 10v4.500M12 17.200v.100"/></symbol>
+    <symbol id="i-hide" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  </defs>
+</svg>
+
+<!-- Sign in -->
+<section id="login" class="login" hidden>
+  <form id="login-form" class="login-card" autocomplete="off">
+    <span class="logo big"></span>
+    <h1>WSM Remote</h1>
+    <p class="lead">Your Mac desktop, from any browser.</p>
+    <label for="login-token">Access token</label>
+    <div class="field">
+      <input id="login-token" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste the token">
+      <button type="button" id="login-show" class="ghost icon" title="Show or hide the token" aria-label="Show or hide the token"><svg class="i"><use href="#i-eye"/></svg></button>
+    </div>
+    <p id="login-error" class="error" role="alert" hidden></p>
+    <button type="submit" id="login-submit" class="primary wide">Sign in</button>
+    <p class="hint">On the PC, open <b>WSM &rsaquo; Remote access</b> and scan or copy the link, or run <code>wsm remote</code>. The link signs you in by itself.</p>
+  </form>
+  <p class="login-foot"><span id="login-host"></span></p>
+</section>
+
+<!-- The desktop -->
+<main id="app" hidden>
+  <div id="stage" class="stage">
+    <!-- stream.js puts the view element (the desktop) here -->
+    <textarea id="kbd" class="kbd-sink" inputmode="none" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Keyboard input for the Mac" tabindex="-1"></textarea>
+    <div id="taps" class="taps" aria-hidden="true"></div>
+    <div id="overlay" class="overlay">
+      <div class="overlay-card">
+        <div id="overlay-icon" class="overlay-icon"><div class="spinner"></div></div>
+        <h2 id="overlay-title">Connecting…</h2>
+        <p id="overlay-text"></p>
+        <button id="overlay-start" class="primary" hidden><svg class="i"><use href="#i-play"/></svg>Start the Mac</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating toolbar: a small handle that opens on hover or tap -->
+  <div id="bar" class="bar" role="toolbar" aria-label="WSM Remote">
+    <button id="bar-handle" class="bar-handle" title="Toolbar" aria-label="Show the toolbar"><i class="dot"></i><i class="grip"></i></button>
+    <div class="bar-body">
+      <button id="status" class="status" title="Connection"><i class="dot"></i><span id="status-text">Connecting…</span><span id="status-stats" class="status-stats"></span></button>
+      <span class="sep"></span>
+      <button id="btn-keys" class="tool" title="Send a Mac shortcut" aria-label="Send a Mac shortcut"><svg class="i"><use href="#i-command"/></svg></button>
+      <button id="btn-kbd" class="tool" title="Keyboard and modifier keys" aria-label="Keyboard and modifier keys"><svg class="i"><use href="#i-keyboard"/></svg></button>
+      <button id="btn-view" class="tool" title="Scaling" aria-label="Scaling"><svg class="i"><use href="#i-fit"/></svg></button>
+      <button id="btn-fs" class="tool" title="Full screen (also sends ⌘, Esc and Alt+Tab to the Mac)" aria-label="Full screen"><svg class="i"><use id="fs-icon" href="#i-fullscreen"/></svg></button>
+      <span class="sep"></span>
+      <button id="btn-panel" class="tool" title="Panel: clipboard, files, stream, agents, Mac (Ctrl+Alt+Shift+P)" aria-label="Open the panel"><svg class="i"><use href="#i-panel"/></svg></button>
+      <button id="btn-pin" class="tool small" title="Keep the toolbar visible" aria-label="Keep the toolbar visible"><svg class="i"><use href="#i-pin"/></svg></button>
+    </div>
+  </div>
+
+  <div id="menu" class="menu" hidden></div>
+
+  <!-- Modifier keys for touch -->
+  <div id="touchbar" class="touchbar" hidden>
+    <div class="touchbar-keys">
+      <button data-mod="MetaLeft" title="Command">⌘</button>
+      <button data-mod="AltLeft" title="Option">⌥</button>
+      <button data-mod="ControlLeft" title="Control">⌃</button>
+      <button data-mod="ShiftLeft" title="Shift">⇧</button>
+      <span class="gap"></span>
+      <button data-key="Escape" class="word">esc</button>
+      <button data-key="Tab" class="word">tab</button>
+      <button data-key="Delete" class="word" title="Forward delete">del</button>
+      <span class="gap"></span>
+      <button data-key="ArrowLeft" data-repeat>←</button>
+      <button data-key="ArrowDown" data-repeat>↓</button>
+      <button data-key="ArrowUp" data-repeat>↑</button>
+      <button data-key="ArrowRight" data-repeat>→</button>
+      <span class="gap"></span>
+      <button data-shortcut="MetaLeft,Space" class="word" title="Spotlight">⌘␣</button>
+      <button data-shortcut="MetaLeft,Tab" class="word" title="Switch apps">⌘⇥</button>
+    </div>
+    <button id="touchbar-osk" class="touchbar-fixed" title="On-screen keyboard" aria-label="On-screen keyboard"><svg class="i"><use href="#i-keyboard"/></svg></button>
+    <button id="touchbar-close" class="touchbar-fixed" title="Hide these keys" aria-label="Hide these keys"><svg class="i"><use href="#i-hide"/></svg></button>
+  </div>
+
+  <!-- Side panel -->
+  <div id="scrim" class="scrim" hidden></div>
+  <aside id="panel" class="panel" aria-hidden="true" inert>
+    <header class="panel-head">
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="clipboard" title="Clipboard"><svg class="i"><use href="#i-clipboard"/></svg><span>Clipboard</span></button>
+        <button role="tab" data-tab="files" title="Files"><svg class="i"><use href="#i-folder"/></svg><span>Files</span></button>
+        <button role="tab" data-tab="stream" title="Stream"><svg class="i"><use href="#i-stream"/></svg><span>Stream</span></button>
+        <button role="tab" data-tab="agent" title="Agent (MCP)"><svg class="i"><use href="#i-agent"/></svg><span>Agent</span></button>
+        <button role="tab" data-tab="info" title="Mac"><svg class="i"><use href="#i-mac"/></svg><span>Mac</span></button>
+      </nav>
+      <button id="panel-close" class="ghost icon" title="Close (Esc)" aria-label="Close the panel"><svg class="i"><use href="#i-close"/></svg></button>
+    </header>
+
+    <div class="panel-body">
+      <section data-section="clipboard" hidden>
+        <h2>Clipboard</h2>
+        <p class="muted">The Mac's clipboard shows up here by itself. Pasting into the desktop with Ctrl/⌘+V sends this device's clipboard first.</p>
+        <label for="clip-text">Mac clipboard</label>
+        <textarea id="clip-text" rows="9" spellcheck="false" placeholder="Nothing copied on the Mac yet"></textarea>
+        <div class="row">
+          <button id="clip-send" class="primary">Send to Mac</button>
+          <button id="clip-copy"><svg class="i"><use href="#i-copy"/></svg>Copy here</button>
+          <span class="spacer"></span>
+          <button id="clip-pull" class="ghost icon" title="Refresh from the Mac" aria-label="Refresh from the Mac"><svg class="i"><use href="#i-refresh"/></svg></button>
+        </div>
+        <label class="switch"><input type="checkbox" id="clip-auto"><i></i><span>Copy the Mac's clipboard to this device automatically<small id="clip-auto-note">Browsers allow this only over HTTPS or on the PC itself.</small></span></label>
+      </section>
+
+      <section data-section="files" hidden>
+        <div class="files-top">
+          <button id="files-up" class="ghost icon" title="Enclosing folder" aria-label="Enclosing folder"><svg class="i"><use href="#i-up"/></svg></button>
+          <nav id="crumbs" class="crumbs" aria-label="Path"></nav>
+          <input id="files-path" class="path-input" spellcheck="false" autocapitalize="off" autocorrect="off" value="~" hidden>
+          <button id="files-edit" class="ghost icon" title="Type a path" aria-label="Type a path"><svg class="i"><use href="#i-edit"/></svg></button>
+        </div>
+        <div class="chips">
+          <button data-place="~">Home</button>
+          <button data-place="~/Desktop">Desktop</button>
+          <button data-place="~/Documents">Documents</button>
+          <button data-place="~/Downloads">Downloads</button>
+        </div>
+        <div class="row">
+          <label class="button primary"><svg class="i"><use href="#i-upload"/></svg>Upload<input id="files-upload" type="file" multiple hidden></label>
+          <button id="files-mkdir"><svg class="i"><use href="#i-newfolder"/></svg>New folder</button>
+          <span class="spacer"></span>
+          <button id="files-refresh" class="ghost icon" title="Refresh" aria-label="Refresh"><svg class="i"><use href="#i-refresh"/></svg></button>
+        </div>
+        <ul id="files-list" class="files"></ul>
+        <label class="switch compact"><input type="checkbox" id="files-hidden"><i></i><span>Show hidden files</span></label>
+        <p class="muted small">Drop files here to upload them to this folder, or onto the desktop to put them in <code>~/Desktop</code>.</p>
+      </section>
+
+      <section data-section="stream" hidden>
+        <h2>Stream</h2>
+        <div id="stats-grid" class="stats-grid">
+          <div><b id="st-rtt">—</b><span>latency</span></div>
+          <div><b id="st-fps">—</b><span>fps</span></div>
+          <div><b id="st-rate">—</b><span>bandwidth</span></div>
+          <div><b id="st-enc">—</b><span>encode</span></div>
+          <div class="wide"><b id="st-pipe">—</b><span>frames per second</span></div>
+          <div class="half"><b id="st-lat">—</b><span>delay</span></div>
+          <div class="half"><b id="st-stall">—</b><span>recovery</span></div>
+          <div class="wide"><b id="st-codec">—</b><span>stream</span></div>
+        </div>
+
+        <label>Preset</label>
+        <div id="preset" class="seg wrap">
+          <button data-value="low">Low</button>
+          <button data-value="balanced">Balanced</button>
+          <button data-value="high">High</button>
+          <button data-value="max">Max</button>
+          <button data-value="lossless">Lossless</button>
+        </div>
+
+        <div class="grid2">
+          <div><label for="codec">Codec</label>
+            <select id="codec"><option value="auto">Auto</option><option value="h264">H.264</option><option value="jpeg">JPEG</option></select></div>
+          <div><label for="fps">Frame rate</label>
+            <select id="fps"><option value="10">10 fps</option><option value="15">15 fps</option><option value="20">20 fps</option><option value="30">30 fps</option><option value="45">45 fps</option><option value="60">60 fps</option><option value="90">90 fps (stress test)</option><option value="120">120 fps (stress test)</option></select></div>
+        </div>
+        <label for="bitrate">Bitrate <span id="bitrate-val" class="value"></span></label>
+        <div class="row tight">
+          <input id="bitrate" type="range" min="2" max="40" step="1">
+          <label class="pillcheck"><input type="checkbox" id="bitrate-auto"><span>Auto</span></label>
+        </div>
+        <label for="q">Image quality <span id="q-val" class="value"></span></label>
+        <input id="q" type="range" min="10" max="100" step="5">
+        <label for="scale">Resolution</label>
+        <div id="scale" class="seg">
+          <button data-value="100">Full</button>
+          <button data-value="75">75%</button>
+          <button data-value="50">50%</button>
+        </div>
+        <label class="switch"><input type="checkbox" id="lossless"><i></i><span>Lossless<small>PNG: sharp text, much more bandwidth.</small></span></label>
+
+        <h3>View</h3>
+        <div id="viewmode" class="seg">
+          <button data-value="fit">Fit</button>
+          <button data-value="actual">1:1</button>
+          <button data-value="fill">Fill</button>
+        </div>
+        <label class="switch"><input type="checkbox" id="local-cursor"><i></i><span>Show this device's pointer<small>Turn it off only if the Mac's own pointer shows in the picture.</small></span></label>
+
+        <h3>Input</h3>
+        <label class="switch"><input type="checkbox" id="swap"><i></i><span>Ctrl acts as ⌘ Command<small>Ctrl+C copies on the Mac. The Win/⌘ key becomes Control.</small></span></label>
+        <label class="switch"><input type="checkbox" id="viewonly"><i></i><span>View only<small>Send no keyboard, mouse or touch.</small></span></label>
+        <div class="row">
+          <button id="refresh"><svg class="i"><use href="#i-refresh"/></svg>Redraw screen</button>
+        </div>
+      </section>
+
+      <section data-section="agent" hidden>
+        <h2>AI agents</h2>
+        <p class="muted">Agents can use this Mac over the network with the same tools as <code>wsm mcp</code>: shell, files, screenshots, mouse and keyboard, apps, Xcode and the iOS Simulator.</p>
+        <label>MCP endpoint</label>
+        <div class="copyline"><code id="mcp-url"></code><button data-copy="mcp-url" class="ghost icon" title="Copy" aria-label="Copy"><svg class="i"><use href="#i-copy"/></svg></button></div>
+        <label>Claude Code</label>
+        <div class="copyline"><code id="mcp-claude"></code><button data-copy="mcp-claude" class="ghost icon" title="Copy" aria-label="Copy"><svg class="i"><use href="#i-copy"/></svg></button></div>
+        <label>JSON (Claude Desktop, Cursor, VS Code…)</label>
+        <div class="copyline"><code id="mcp-json"></code><button data-copy="mcp-json" class="ghost icon" title="Copy" aria-label="Copy"><svg class="i"><use href="#i-copy"/></svg></button></div>
+        <details id="console">
+          <summary>Tool console</summary>
+          <div class="row"><select id="tool-select"></select><button id="tool-reload" class="ghost icon" title="Reload the tool list" aria-label="Reload the tool list"><svg class="i"><use href="#i-refresh"/></svg></button></div>
+          <p id="tool-desc" class="muted small"></p>
+          <label for="tool-args">Arguments (JSON)</label>
+          <textarea id="tool-args" rows="6" spellcheck="false">{}</textarea>
+          <div class="row"><button id="tool-run" class="primary">Run</button><span id="tool-status" class="muted"></span></div>
+          <div id="tool-result" class="result"></div>
+        </details>
+      </section>
+
+      <section data-section="info" hidden>
+        <div class="mac-card">
+          <span id="mac-icon" class="mac-icon"><svg class="i"><use href="#i-mac"/></svg></span>
+          <div><h2>Mac</h2><p id="mac-state" class="muted">—</p></div>
+        </div>
+        <div class="row wrap">
+          <button id="vm-start"><svg class="i"><use href="#i-play"/></svg>Start</button>
+          <button id="vm-sleep"><svg class="i"><use href="#i-moon"/></svg>Sleep</button>
+          <button id="vm-stop" class="danger"><svg class="i"><use href="#i-power"/></svg>Shut down</button>
+        </div>
+        <dl id="info-list" class="info"></dl>
+        <h3>Desktop</h3>
+        <label class="switch"><input type="checkbox" id="dock"><i></i><span>Show the Dock<small>WSM hides it for app windows.</small></span></label>
+        <h3>This browser</h3>
+        <label>Appearance</label>
+        <div id="theme" class="seg">
+          <button data-value="dark">Dark</button>
+          <button data-value="light">Light</button>
+          <button data-value="auto">System</button>
+        </div>
+        <label class="switch"><input type="checkbox" id="pin"><i></i><span>Keep the toolbar visible</span></label>
+        <p class="muted small">Ctrl+Alt+Shift+P opens this panel, Ctrl+Alt+Shift+F goes full screen.</p>
+        <div class="row">
+          <button id="logout" class="danger">Sign out</button>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <div id="upload" class="upload" hidden><div class="upload-bar"><div></div></div><span id="upload-text"></span></div>
+  <div id="drop" class="drop" hidden><div class="drop-card"><svg class="i"><use href="#i-upload"/></svg><p>Drop to upload to <b id="drop-dir">~/Desktop</b></p></div></div>
+</main>
+
+<dialog id="dialog" class="dialog">
+  <form method="dialog">
+    <h2 id="dialog-title"></h2>
+    <p id="dialog-text" class="muted"></p>
+    <input id="dialog-input" spellcheck="false" autocapitalize="off" autocorrect="off" hidden>
+    <div class="row end reverse">
+      <button type="submit" value="ok" id="dialog-ok" class="primary">OK</button>
+      <button type="submit" value="cancel" id="dialog-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Shown on http:// from another device when the PC also serves https:// (app.js) -->
+<div id="tip" class="tip" role="note" hidden>
+  <p><b>Use HTTPS for lower latency.</b> <span id="tip-text" class="muted"></span></p>
+  <div class="tip-actions">
+    <a id="tip-cert" class="button" href="/wsm-ca.crt" download>Install certificate</a>
+    <a id="tip-go" class="button primary" href="/">Open HTTPS</a>
+    <button id="tip-close" class="ghost icon" title="Dismiss" aria-label="Dismiss"><svg class="i"><use href="#i-close"/></svg></button>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="h264.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

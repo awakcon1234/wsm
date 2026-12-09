@@ -243,6 +243,33 @@ uint64_t fnv1a(const uint8_t* d, size_t n, uint64_t h = 1469598103934665603ull) 
     return h;
 }
 
+// The PC's time zone as an IANA name ("Asia/Bangkok"), for macOS: Windows' own ICU (icu.dll,
+// Windows 10 1903+) maps the Windows zone with the user's region. Empty when unknown.
+std::string host_iana_timezone() {
+    DYNAMIC_TIME_ZONE_INFORMATION tz{};
+    if (GetDynamicTimeZoneInformation(&tz) == TIME_ZONE_ID_INVALID || !tz.TimeZoneKeyName[0]) return {};
+    HMODULE icu = LoadLibraryExW(L"icu.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!icu) return {};
+    using Fn = int32_t(__cdecl*)(const wchar_t*, int32_t, const char*, wchar_t*, int32_t, int*);
+    auto fn = reinterpret_cast<Fn>(GetProcAddress(icu, "ucal_getTimeZoneIDForWindowsID"));
+    std::string out;
+    if (fn) {
+        char region[8] = {};
+        wchar_t geo[8] = {};
+        if (GetUserDefaultGeoName(geo, 8) > 0)
+            for (int i = 0; i < 7 && geo[i]; ++i) region[i] = static_cast<char>(geo[i]);
+        wchar_t id[128] = {};
+        int status = 0;
+        const int32_t n = fn(tz.TimeZoneKeyName, -1, region[0] ? region : nullptr, id, 127, &status);
+        if (status <= 0 && n > 0 && n < 127)
+            for (int i = 0; i < n; ++i) out += static_cast<char>(id[i]);
+    }
+    FreeLibrary(icu);
+    for (char c : out)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '/' || c == '_' || c == '-' || c == '+')) return {};
+    return out == "Etc/Unknown" ? std::string() : out;
+}
+
 } // namespace
 
 WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root)
@@ -252,9 +279,32 @@ WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::
     char tmp[MAX_PATH] = {};
     DWORD n = GetTempPathA(MAX_PATH, tmp);
     ppm_path_ = (n > 0 && n < MAX_PATH ? std::string(tmp) : root_ + "\\cache\\tmp\\") + "wsm_stream_frame.ppm";
+    std::error_code ec;
+    desktop_windows_.store(!std::filesystem::exists(root_ + "\\runtime\\config\\desktop-windows-off", ec));
 }
 
 WindowStreamer::~WindowStreamer() { stop(); }
+
+void WindowStreamer::set_desktop_windows(bool on) {
+    const std::string marker = root_ + "\\runtime\\config\\desktop-windows-off";
+    std::error_code ec;
+    if (on) std::filesystem::remove(marker, ec);
+    else std::ofstream(marker) << "off\n";
+    if (desktop_windows_.exchange(on) == on) return;
+    // Off: the window list empties the Windows desktop (apply_window_list); the VNC reader
+    // stops at its next message. On: the next window list brings the windows back.
+    if (!on) apply_window_list(kDisconnected);
+    if (watching_.load()) std::thread([this] { apply_dock_mode(); }).detach();
+}
+
+void WindowStreamer::apply_dock_mode() {
+    // wsm-trim.sh hides the Dock (it would be captured into app windows); on its own screen,
+    // macOS needs it.
+    if (desktop_windows_.load())
+        quick("defaults write com.apple.dock autohide -bool true; defaults write com.apple.dock autohide-delay -float 86400; killall Dock", nullptr, 15000);
+    else
+        quick("defaults write com.apple.dock autohide -bool false; defaults delete com.apple.dock autohide-delay 2>/dev/null; killall Dock", nullptr, 15000);
+}
 
 std::string WindowStreamer::ssh_base() const {
     return ssh_tool_command("ssh") + " -i " + quote_arg(ssh_private_key_path(root_)) +
@@ -817,10 +867,21 @@ void WindowStreamer::watch_loop() {
                             if (!running_.load()) return;
                             // scp doesn't create folders, and cache cleanup inside macOS can remove it.
                             quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000);
+                            // macOS shows the PC's local time: same time zone as Windows (setup
+                            // leaves it at Apple's default, US Pacific).
+                            // ICU may name a legacy alias (Asia/Saigon) that systemsetup refuses:
+                            // then the listed zone with the same rules is used.
+                            if (const std::string tz = host_iana_timezone(); !tz.empty())
+                                quick("f=/var/db/timezone/zoneinfo/" + tz + "; [ -f $f ] && ! cmp -s /etc/localtime $f && "
+                                      "{ sudo -n systemsetup -settimezone " + tz + " 2>/dev/null | grep -q 'not a valid' && "
+                                      "for z in $(sudo -n systemsetup -listtimezones | tail -n +2); do "
+                                      "cmp -s $f /var/db/timezone/zoneinfo/$z && { sudo -n systemsetup -settimezone $z >/dev/null 2>&1; break; }; done; }; true",
+                                      nullptr, 60000);
                             if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", "Library/Caches/WSM/wsm-trim.sh")) {
                                 std::string out;
                                 int trc = guest_exec("zsh ~/Library/Caches/WSM/wsm-trim.sh", &out, 120000);
                                 trim_report_ = out;
+                                if (!desktop_windows_.load()) apply_dock_mode();   // trim hid the Dock
                                 prewarm_apps();
                                 mount_share();
                                 // After the first app launch has had the disk to itself.
@@ -973,6 +1034,16 @@ void WindowStreamer::post_setup_cleanup() {
 }
 
 void WindowStreamer::apply_window_list(const std::string& list) {
+    if (!desktop_windows_.load()) {
+        // macOS on its own screen: nothing on the Windows desktop, and no app is "still launching"
+        // (no window will ever be shown for it here).
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto& [wid, g] : wins_) compositor_.destroy_window(kIdBase | wid);
+        wins_.clear();
+        pending_launches_.clear();
+        pid_empty_since_.clear();
+        return;
+    }
     std::map<uint32_t, GuestWin> seen;
     std::stringstream ss(list);
     std::string item;
@@ -1240,7 +1311,9 @@ void WindowStreamer::vnc_loop() {
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
     while (running_.load()) {
-        if (!watching_.load()) { vnc_live_.store(false); Sleep(500); continue; }
+        // Off (macOS on its own screen): no reader here, so QEMU encodes the screen only for
+        // the remote viewers.
+        if (!watching_.load() || !desktop_windows_.load()) { vnc_live_.store(false); Sleep(500); continue; }
         // The streamer also launches SSH children with handle inheritance enabled. Keep the
         // VNC connection private to wsmd so a child cannot retain it after this loop closes it.
         SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
@@ -1297,7 +1370,7 @@ void WindowStreamer::vnc_loop() {
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rto), sizeof(rto));
         while (ok && running_.load()) {
             uint8_t type = 0;
-            if (!watching_.load()) break;
+            if (!watching_.load() || !desktop_windows_.load()) break;
             if (!sock_read(s, &type, 1)) {
                 if (WSAGetLastError() == WSAETIMEDOUT && watching_.load()) continue;  // nothing changed
                 break;
@@ -1305,6 +1378,12 @@ void WindowStreamer::vnc_loop() {
             if (type == 0) {                                   // FramebufferUpdate
                 if (!sock_read(s, b, 3)) break;
                 int n = be16(b + 1);
+                // Ask for the next update now, not once this one is read: QEMU sends a frame only
+                // to a client that has asked, at the refresh that finds the change; a request
+                // that came after it waited for the next (measured in wsm remote: 46 updates a
+                // second of a 58 fps animation, 57 with the early request).
+                if (!request(true)) break;
+                bool resized = false;
                 int dx0 = INT_MAX, dy0 = INT_MAX, dx1 = 0, dy1 = 0;
                 for (int i = 0; i < n && ok; ++i) {
                     if (!sock_read(s, b, 12)) { ok = false; break; }
@@ -1331,6 +1410,7 @@ void WindowStreamer::vnc_loop() {
                         fb_w_ = w; fb_h_ = h;
                         fb_.assign(static_cast<size_t>(w) * h * 4, 0);
                         dx0 = 0; dy0 = 0; dx1 = w; dy1 = h;
+                        resized = true;
                     } else { ok = false; }                     // never asked for anything else
                 }
                 if (!ok) break;
@@ -1341,7 +1421,7 @@ void WindowStreamer::vnc_loop() {
                 }
                 cap_kick_.store(true);
                 cap_cv_.notify_one();
-                ok = request(true);
+                if (resized) ok = request(true);               // the early request had the old size
             } else if (type == 1) {                            // SetColourMapEntries (unused)
                 if (!sock_read(s, b, 5)) break;
                 std::vector<uint8_t> skip(static_cast<size_t>(be16(b + 3)) * 6);
@@ -2010,6 +2090,7 @@ void WindowStreamer::menubar_loop() {
     int64_t edge_since = 0, edge_last = 0;   // pointer resting against the top edge (no room above the window)
     while (running_.load()) {
         Sleep(40);
+        if (!desktop_windows_.load()) { Sleep(200); continue; }   // macOS arranges its own screen
         if (now_ms() - last_fit > 1000) { last_fit = now_ms(); fit_offscreen_windows(); }
         const uint64_t fid = focused_host_id_.load();
         const float k = compositor_.ui_scale();

@@ -26,6 +26,8 @@
 #include "wsm/updater.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
+#include "wsm/remote_control.hpp"
+#include "wsm/vm_metrics.hpp"
 #include <shobjidl.h>
 
 #include <winsock2.h>
@@ -599,6 +601,7 @@ int main() {
     wsm::runtime::GuestBridge guest_bridge(compositor, clipboard, audio);
     // Mac app windows on the Windows desktop (window list over SSH, pixels and input over QMP).
     wsm::runtime::WindowStreamer streamer(compositor, wsm_root);
+    wsm::runtime::VmMetrics vm_metrics(runtime, streamer);  // GET /api/vm/metrics (Monitor view)
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
     wsm::runtime::AppInstaller installer(wsm_root, runtime, streamer, apps, apps_mu);
     wsm::runtime::Updater updater(wsm_root);
@@ -761,6 +764,17 @@ int main() {
         for (;;) {
             Sleep(5000);
             auto st = runtime.status().state;
+            // Someone uses macOS outside WSM's windows: a remote-page viewer, or a plain ssh/scp
+            // session (QEMU's forward accepts it with the vCPUs stopped, and it then hangs). Either
+            // keeps the runtime awake, and wakes it from an idle pause.
+            const bool outside_use = wsm::remote::control::read_state(wsm_root).clients > 0 ||
+                wsm::runtime::count_user_ssh_sessions(wsm::runtime::runtime_ssh_port(wsm_root)) > 0;
+            if (st == wsm::runtime::RtState::Paused && idle_paused_at && outside_use) {
+                idle_paused_at = 0;
+                idle_since = 0;
+                runtime.resume(e);
+                continue;
+            }
             // Settings > "Free memory when idle": a pause keeps macOS's memory reserved; on PCs
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
             // went idle (an app then opens with a cold start).
@@ -800,8 +814,9 @@ int main() {
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\no-autopause") &&
                         ![&] { std::lock_guard<std::mutex> l(provision.mutex); return provision.running; }();
-            // Terminal mode: a build over `wsm exec`/ssh has no app window, but is not idle.
-            if (idle && wsm::runtime::count_user_ssh_sessions(wsm::runtime::runtime_ssh_port(wsm_root)) > 0) idle = false;
+            // Terminal mode (a build over `wsm exec`/ssh) and the remote page have no app window,
+            // but are not idle.
+            if (outside_use) idle = false;
             if (!idle) { idle_since = 0; continue; }
             if (idle_since == 0) idle_since = now;
             if (now - idle_since > 3 * 60 * 1000) {
@@ -989,6 +1004,9 @@ int main() {
 
     std::cout << "[wsmd] WSM Runtime Daemon listening on http://127.0.0.1:17421\n";
 
+    // The remote-access server (wsm remote), when the user turned on "start with WSM".
+    std::thread([root = wsm_root] { wsm::remote::control::autostart(root); }).detach();
+
     std::atomic<int> tray_request{-1};
     wsm::runtime::TrayIcon tray;
     tray.start([&](wsm::runtime::TrayAction action) { tray_request.store(static_cast<int>(action)); });
@@ -1013,6 +1031,7 @@ int main() {
                 std::string stop_error; runtime.shutdown(stop_error);
             }
             wsm::runtime::stop_child_processes();
+            wsm::remote::control::stop(wsm_root);  // the browser remote, if running
             // A VM can predate this daemon (hot-swap). Its verified QMP endpoint is
             // installation-local; never terminate QEMU processes by their name.
             if (runtime.status().pid) {
@@ -1066,6 +1085,7 @@ int main() {
         std::string resp;
         std::lock_guard<std::mutex> lock(api_mutex);
 
+        int remote_status = 0; std::string remote_json;  // GET/POST /api/remote/* (wsm remote)
         if (method == "OPTIONS") {
             resp = http_response(204, "No Content", "");
         } else if (method == "GET" && (path == "/" || path == "/index.html")) {
@@ -1230,6 +1250,8 @@ int main() {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\styles.css"), "text/css; charset=utf-8");
         } else if (method == "GET" && path == "/ui/app.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\app.js"), "application/javascript; charset=utf-8");
+        } else if (wsm::remote::control::handle(wsm_root, method, path, extract_http_body(req), remote_status, remote_json)) {
+            resp = http_response(remote_status, remote_status == 200 ? "OK" : remote_status == 404 ? "Not Found" : "Internal Server Error", remote_json);
         } else if (method == "GET" && path == "/api/health") {
             resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
         } else if (method == "GET" && path == "/api/share") {
@@ -1279,6 +1301,7 @@ int main() {
                  << ",\"qmp_reachable\":" << (rt.qmp_reachable ? "true" : "false")
                  << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
                  << ",\"open_windows\":" << streamer.window_count()
+                 << ",\"desktop_windows\":" << (streamer.desktop_windows() ? "true" : "false")
                  << ",\"portable\":" << (wsm::core::portable_mode() ? "true" : "false")
                  << ",\"ssh_port\":" << wsm::runtime::runtime_ssh_port(wsm_root)
                  << ",\"ssh_sessions\":" << wsm::runtime::count_user_ssh_sessions(wsm::runtime::runtime_ssh_port(wsm_root))
@@ -1292,6 +1315,8 @@ int main() {
                  << "\",\"audio_device\":\"" << json_escape_str(audio.device_name())
                  << "\"}";
             resp = http_response(200, "OK", body.str());
+        } else if (method == "GET" && path == "/api/vm/metrics") {
+            resp = http_response(200, "OK", vm_metrics.json(runtime_size().first, runtime_size().second));
         } else if (method == "GET" && path == "/api/vm/log") {
             resp = http_response(200, "OK", "{\"log\":\"" + json_escape_str(vm.read_qemu_log_tail(100)) + "\"}");
         } else if (method == "POST" && path == "/api/vm/start") {
@@ -1343,6 +1368,18 @@ int main() {
                 std::filesystem::create_directories(wsm_root + "\\runtime\\config", uec);
                 std::ofstream(wsm_root + "\\runtime\\config\\ui-scale") << (value == "auto" ? "auto" : std::to_string(pct)) << "\n";
                 apply_ui_scale();
+                resp = http_response(200, "OK", "{\"ok\":true}");
+            } else {
+                resp = http_response(400, "Bad Request", "{\"ok\":false}");
+            }
+        } else if (method == "GET" && path == "/api/settings/desktop-windows") {
+            resp = http_response(200, "OK", std::string("{\"enabled\":") + (streamer.desktop_windows() ? "true" : "false") + "}");
+        } else if (method == "POST" && path == "/api/settings/desktop-windows") {
+            // "on": Mac app windows on the Windows desktop. "off": macOS stays on its own screen
+            // (Remote access), which also saves the capture work.
+            const std::string value = extract_http_body(req);
+            if (value == "on" || value == "off") {
+                streamer.set_desktop_windows(value == "on");
                 resp = http_response(200, "OK", "{\"ok\":true}");
             } else {
                 resp = http_response(400, "Bad Request", "{\"ok\":false}");

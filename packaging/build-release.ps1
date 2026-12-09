@@ -8,6 +8,7 @@
 # Layout (paths the code resolves relative to the install root):
 #   bin\                      wsm.exe, wsmd.exe, WsmManager.exe, wsmlaunch.exe
 #   ui\                       the WSM library and setup wizard
+#   remote\                   the browser page of `wsm remote` (docs/REMOTE.md)
 #   src\wsm-guest\...         scripts WSM copies into macOS (install, trim, shrink, first boot)
 #   cache\cargo\bin\          reims-ctl.exe + reims-util.exe (runtime owner, OpenCore builder)
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
@@ -48,6 +49,7 @@ foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe') {
     Copy-Item $p "$stage\bin\" -Force
 }
 Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
+Copy-Dir (Join-Path $root 'src\wsm-remote') "$stage\remote"
 foreach ($d in 'agent', 'provision') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
 }
@@ -110,7 +112,7 @@ if ($Portable) {
 # 5. Nothing personal may be in the package.
 $leaks = Get-ChildItem $stage -Recurse -Force | Where-Object {
     $_.FullName -match '\\(webview2|EBWebView|vms|installers|base|snapshots)(\\|$)' -or
-    $_.Name -in @('apps.json', 'id_ed25519', 'id_ed25519.pub', 'password', 'runtime-ready.json', 'license-acceptance.json', 'recent-apps.txt') -or
+    $_.Name -in @('apps.json', 'id_ed25519', 'id_ed25519.pub', 'password', 'runtime-ready.json', 'license-acceptance.json', 'recent-apps.txt', 'remote-token', 'remote-state.json') -or
     $_.Extension -in @('.qcow2', '.img', '.dmg')
 }
 if ($leaks) { $leaks | ForEach-Object { Write-Host "  leak: $($_.FullName)" }; throw "the package contains files from this machine" }

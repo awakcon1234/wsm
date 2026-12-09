@@ -1,8 +1,250 @@
 "use strict";
-// WSM library. Talks to wsmd on 127.0.0.1:17421. Never shows virtualization vocabulary to the user.
+// WSM manager: shared plumbing (service calls, polling, navigation, dialogs) and the Apps view.
+// Talks to wsmd on 127.0.0.1:17421. settings.js, monitor.js and remote.js build on the globals here.
 const API = location.origin.startsWith("http") ? location.origin : "http://127.0.0.1:17421";
 const $ = (id) => document.getElementById(id);
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const host = window.chrome?.webview || null;       // WsmManager.exe's window; null in a plain browser
+const NO_SERVICE = "WSM's background service isn't responding. Close and reopen WSM.";
+
+const state = {
+  apps: [], appsLoaded: false, runtime: "unknown", vm: null, setup: null, wins: [],
+  busy: new Set(), running: new Set(), menuFor: null, install: null, lastJobSeen: 0,
+  justInstalled: new Set(), query: "", view: "apps",
+};
+
+// ---------- service calls ----------
+// apiRaw never throws on HTTP errors: { status, ok, body }. status 0 means the service is unreachable.
+async function apiRaw(path, opts = {}) {
+  let r;
+  try { r = await fetch(API + path, opts); } catch { return { status: 0, ok: false, body: {} }; }
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = { raw: text }; }
+  return { status: r.status, ok: r.ok, body };
+}
+// api throws when the service is unreachable and returns the JSON body otherwise.
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, opts);
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = { raw: text }; }
+  if (!r.ok && body && !Array.isArray(body) && body.ok === undefined) body.ok = false;
+  return body;
+}
+
+// ---------- polling: one scheduler, silent while the window is hidden ----------
+const tasks = [];
+// fn runs every ms (number or function) while when() is true and the page is visible.
+function every(fn, ms, when = () => true) {
+  const t = { fn, ms, when, timer: null, running: false };
+  tasks.push(t);
+  return t;
+}
+async function runTask(t) {
+  clearTimeout(t.timer); t.timer = null;
+  if (document.hidden || t.running) return;
+  if (t.when()) {
+    t.running = true;
+    try { await t.fn(); } catch { /* the next round tries again */ }
+    t.running = false;
+  }
+  if (!document.hidden) t.timer = setTimeout(() => runTask(t), typeof t.ms === "function" ? t.ms() : t.ms);
+}
+// Run every due task now (after becoming visible, or after switching views).
+function kick() { for (const t of tasks) runTask(t); }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) for (const t of tasks) { clearTimeout(t.timer); t.timer = null; }
+  else kick();
+});
+
+// ---------- formatting ----------
+function fmtGB(mb, digits) {
+  const gb = mb / 1024;
+  return `${gb.toFixed(digits ?? (gb >= 100 ? 0 : 1))} GB`;
+}
+function fmtDuration(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+function fmtRate(bps) {
+  if (bps == null) return "—";
+  if (bps < 1024) return "0 KB/s";
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
+  return `${(bps / 1048576).toFixed(bps < 10 * 1048576 ? 1 : 0)} MB/s`;
+}
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+
+// ---------- toast, confirm, clipboard ----------
+let toastTimer;
+function toast(msg, tone = "") {
+  const t = $("toast");
+  t.hidden = true; void t.offsetWidth;          // restart the entrance animation
+  t.textContent = msg; t.dataset.tone = tone; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), tone === "bad" ? 7000 : 4200);
+}
+
+// A confirmation in WSM's own style. Resolves true when confirmed.
+function ask({ title, body = "", confirm = "OK", cancel = "Cancel", danger = false }) {
+  const d = $("ask");
+  $("ask-title").textContent = title;
+  $("ask-body").textContent = body;
+  const ok = $("ask-ok");
+  ok.textContent = confirm; ok.className = danger ? "btn danger" : "btn primary";
+  $("ask-cancel").textContent = cancel;
+  return new Promise((resolve) => {
+    const done = (v) => { ok.onclick = $("ask-cancel").onclick = d.onclose = null; if (d.open) d.close(); resolve(v); };
+    ok.onclick = () => done(true);
+    $("ask-cancel").onclick = () => done(false);
+    d.onclose = () => done(false);                // Esc
+    d.showModal();
+    $("ask-cancel").focus();
+  });
+}
+
+async function copyText(text, what = "Copied") {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.cssText = "position:fixed;opacity:0;user-select:text";
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand("copy"); } catch {}
+    ta.remove();
+  }
+  toast(ok ? `${what} to the clipboard.` : "Couldn't copy. Select the text and press Ctrl+C.", ok ? "ok" : "bad");
+  return ok;
+}
+
+// Opens a link in the default browser (through WSM's window), or a new tab outside it.
+function openExternal(url) {
+  if (host) host.postMessage("open-url:" + url);
+  else window.open(url, "_blank", "noopener");
+}
+
+// ---------- runtime state ----------
+const AWAKE = ["ready", "waiting_for_guest", "setup_attention", "booting", "starting"];
+const RUNTIME_COPY = {
+  ready:             { tone: "ready", label: "Running",      short: "Ready",        sub: "Mac apps open right away." },
+  waiting_for_guest: { tone: "busy",  label: "Starting",     short: "Waking up…",   sub: "macOS is starting. Apps open as soon as it's ready." },
+  booting:           { tone: "busy",  label: "Starting",     short: "Waking up…",   sub: "macOS is starting. Apps open as soon as it's ready." },
+  starting:          { tone: "busy",  label: "Starting",     short: "Waking up…",   sub: "macOS is starting. Apps open as soon as it's ready." },
+  setup_attention:   { tone: "warn",  label: "Setup needs attention", short: "Needs attention", sub: "macOS setup is waiting. Save a diagnostic report in Settings." },
+  stopping:          { tone: "busy",  label: "Shutting down", short: "Shutting down…", sub: "macOS is closing." },
+  paused:            { tone: "idle",  label: "Sleeping",     short: "Sleeping",     sub: "Resting. Apps open in a few seconds." },
+  stopped:           { tone: "idle",  label: "Shut down",    short: "Shut down",    sub: "Opening an app starts macOS." },
+  crashed:           { tone: "bad",   label: "Stopped unexpectedly", short: "Stopped unexpectedly", sub: "The runtime closed by itself. Restart it to keep going." },
+  not_installed:     { tone: "warn",  label: "Not installed", short: "Not installed", sub: "The macOS runtime isn't installed yet." },
+  offline:           { tone: "bad",   label: "Service not responding", short: "No service", sub: NO_SERVICE },
+  unknown:           { tone: "idle",  label: "Checking…",    short: "Checking…",    sub: "Looking for the macOS runtime." },
+};
+function runtimeInfo() {
+  let s = RUNTIME_COPY[state.runtime] || RUNTIME_COPY.unknown;
+  if (state.setup && state.setup.running) {
+    const text = state.setup.state === "downloading" ? "Downloading macOS…" : `Installing the runtime · ${Math.round(state.setup.percent || 0)}%`;
+    s = { tone: "busy", label: "Installing", short: "Installing…", sub: text };
+  }
+  return s;
+}
+const isAwake = () => AWAKE.includes(state.runtime);
+const runtimeListeners = [];
+function onRuntime(fn) { runtimeListeners.push(fn); }
+
+async function refreshRuntime() {
+  try {
+    const [vm, setup, wins] = await Promise.all([api("/api/vm/status"), api("/api/provision/status"), api("/api/windows")]);
+    state.runtime = setup && setup.vm_exists === false ? "not_installed" : (vm.state || "unknown");
+    state.vm = vm; state.setup = setup;
+    state.wins = Array.isArray(wins) ? wins : [];
+    state.running = new Set(state.wins.map((w) => w.title));
+    state.statusAt = Date.now();
+  } catch { state.runtime = "offline"; state.vm = null; state.wins = []; state.running = new Set(); }
+  renderStatus();
+  renderApps();
+  for (const fn of runtimeListeners) { try { fn(); } catch {} }
+}
+
+async function wakeRuntime() {
+  try { await api("/api/vm/start", { method: "POST" }); } catch { toast(NO_SERVICE, "bad"); }
+  refreshRuntime();
+}
+async function toggleRuntime() {
+  try { await api(isAwake() ? "/api/vm/sleep" : "/api/vm/start", { method: "POST" }); } catch { toast(NO_SERVICE, "bad"); }
+  refreshRuntime();
+}
+async function shutDownRuntime() {
+  const open = state.wins.length;
+  if (!await ask({ title: "Shut down macOS?", body: open ? `${open} Mac app window${open > 1 ? "s are" : " is"} open and will close. Save your work first.` : "Open Mac apps will close.", confirm: "Shut down", danger: true })) return;
+  try {
+    const r = await api("/api/vm/stop", { method: "POST" });
+    if (!r.ok) toast(r.error || "Couldn't shut down the runtime.", "bad");
+  } catch { toast(NO_SERVICE, "bad"); }
+  refreshRuntime();
+}
+
+function renderStatus() {
+  const s = runtimeInfo();
+  const side = $("side-status");
+  side.dataset.tone = s.tone;
+  let short = s.short;
+  if (state.runtime === "ready" && state.wins.length) short = `Ready · ${state.wins.length} open`;
+  setText($("side-status-text"), short);
+  setText($("side-status-sub"), s.sub);
+  const toggle = $("side-toggle");
+  const canToggle = ["ready", "paused", "stopped", "crashed"].includes(state.runtime) && !(state.setup && state.setup.running);
+  toggle.hidden = !canToggle;
+  setText(toggle, state.runtime === "crashed" ? "Restart" : isAwake() ? "Sleep" : "Wake");
+
+  // Apps view: one banner for whatever stops apps from opening.
+  const banner = $("apps-banner"), action = $("apps-banner-action");
+  let b = null;
+  if (state.setup && state.setup.running) b = { tone: "busy", text: s.sub };
+  else if (state.runtime === "not_installed") b = { tone: "warn", text: "The macOS runtime isn't installed yet.", action: ["Set up now", () => (location.href = "/setup")] };
+  else if (state.runtime === "crashed") b = { tone: "bad", text: "The runtime stopped unexpectedly.", action: ["Restart", wakeRuntime] };
+  else if (state.runtime === "setup_attention") b = { tone: "warn", text: "macOS setup needs attention. Save a diagnostic report in Settings.", action: ["Open Settings", () => setView("settings")] };
+  else if (state.runtime === "offline") b = { tone: "bad", text: NO_SERVICE };
+  banner.hidden = !b;
+  if (b) {
+    banner.dataset.tone = b.tone;
+    setText($("apps-banner-text"), b.text);
+    action.hidden = !b.action;
+    if (b.action) { setText(action, b.action[0]); action.onclick = b.action[1]; }
+  }
+  const n = state.apps.filter((a) => !SYSTEM_APP_IDS.has(a.id)).length;
+  setText($("nav-apps-count"), n ? String(n) : "");
+  const meta = $("nav-monitor-meta");
+  meta.dataset.tone = s.tone === "ready" ? "ok" : s.tone === "busy" ? "accent" : s.tone;
+  setText(meta, ["ready", "busy", "bad", "warn"].includes(s.tone) ? "●" : "");
+  meta.title = s.label;
+}
+$("side-toggle").onclick = toggleRuntime;
+
+// ---------- navigation ----------
+const VIEWS = ["apps", "monitor", "remote", "settings"];
+const views = {};                                   // name -> { show(), hide() }, filled by the other scripts
+function setView(name, { replace = true } = {}) {
+  if (!VIEWS.includes(name)) name = "apps";
+  const before = state.view;
+  state.view = name;
+  for (const v of VIEWS) $("view-" + v).hidden = v !== name;
+  document.querySelectorAll(".nav-item").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === name)));
+  if (replace && location.hash !== "#" + name) history.replaceState(null, "", name === "apps" ? location.pathname : "#" + name);
+  if (before !== name) views[before]?.hide?.();
+  views[name]?.show?.();
+  kick();
+}
+document.querySelectorAll(".nav-item").forEach((b) => (b.onclick = () => setView(b.dataset.view)));
+window.addEventListener("hashchange", () => setView(location.hash.slice(1), { replace: false }));
+
+// The title bar follows the page's theme.
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const tellTheme = () => host?.postMessage(darkQuery.matches ? "theme:dark" : "theme:light");
+darkQuery.addEventListener("change", tellTheme);
+tellTheme();
+
+// ---------- apps ----------
 const SYSTEM_APPS = [
   { id: "com.apple.finder", name: "Finder", path: "/System/Library/CoreServices/Finder.app" },
   { id: "com.apple.systempreferences", name: "System Settings", path: "/System/Applications/System Settings.app" },
@@ -45,98 +287,44 @@ const SYSTEM_APPS = [
 ];
 const SYSTEM_APP_IDS = new Set(SYSTEM_APPS.map((app) => app.id));
 
-const state = {
-  apps: [], runtime: "unknown", setup: null, busy: new Set(), running: new Set(),
-  menuFor: null, install: null, lastJobSeen: 0, justInstalled: new Set(), glow: new Map(),
-};
+// Apps that come with macOS, offered until they're in the library.
+const BUILTIN_APPS = [
+  {
+    id: "com.apple.Safari", name: "Safari", path: "/Applications/Safari.app",
+    icon: `<svg class="builtin-icon" viewBox="0 0 64 64" aria-hidden="true">
+      <defs><linearGradient id="sf-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1ec8ff"/><stop offset="1" stop-color="#1a6dff"/></linearGradient></defs>
+      <rect x="4" y="4" width="56" height="56" rx="14" fill="#fff"/>
+      <circle cx="32" cy="32" r="22" fill="url(#sf-g)"/>
+      <path d="M44 20 L35 35 L29 29 Z" fill="#ff3b30"/><path d="M20 44 L29 29 L35 35 Z" fill="#fff"/>
+    </svg>`,
+  },
+  {
+    // Sign in with an Apple ID there; apps downloaded from it join this library by themselves.
+    id: "com.apple.AppStore", name: "App Store", path: "/System/Applications/App Store.app",
+    icon: `<svg class="builtin-icon" viewBox="0 0 64 64" aria-hidden="true">
+      <defs><linearGradient id="as-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1dc0fb"/><stop offset="1" stop-color="#1a74f0"/></linearGradient></defs>
+      <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#as-g)"/>
+      <g stroke="#fff" stroke-width="4.5" stroke-linecap="round" fill="none">
+        <path d="M27 17 L42 43"/><path d="M37 17 L22 43"/><path d="M17 38 H47"/>
+      </g>
+    </svg>`,
+  },
+];
 
-async function api(path, opts = {}) {
-  const r = await fetch(API + path, opts);
-  const text = await r.text();
-  let body; try { body = JSON.parse(text); } catch { body = { raw: text }; }
-  if (!r.ok && body && body.ok === undefined) body.ok = false;
-  return body;
-}
-
-// ---------- status pill ----------
-const RUNTIME_COPY = {
-  ready:             { tone: "ready", text: "Ready" },
-  waiting_for_guest: { tone: "busy",  text: "Waking up…" },
-  setup_attention:  { tone: "bad",   text: "macOS setup needs attention · save a diagnostic report in Settings" },
-  booting:           { tone: "busy",  text: "Waking up…" },
-  starting:          { tone: "busy",  text: "Waking up…" },
-  stopping:          { tone: "busy",  text: "Going to sleep…" },
-  paused:            { tone: "idle",  text: "Resting · apps open in a few seconds" },
-  stopped:           { tone: "idle",  text: "Asleep · opening an app wakes it" },
-  crashed:           { tone: "bad",   text: "The runtime stopped unexpectedly.", action: ["Restart", restartRuntime] },
-  not_installed:     { tone: "bad",   text: "The macOS runtime isn't installed yet.", action: ["Set up now", () => (location.href = "/setup")] },
-};
-
-function renderStatus() {
-  let s = RUNTIME_COPY[state.runtime] || { tone: "idle", text: "Checking the runtime…" };
-  if (state.setup && state.setup.running) s = { tone: "busy", text: state.setup.state === "downloading" ? "Downloading macOS…" : `Installing the runtime · ${Math.round(state.setup.percent || 0)}%` };
-  if (state.runtime === "ready" && state.running.size) s = { tone: "ready", text: `Ready · ${state.running.size} open` };
-  const pill = $("status");
-  pill.dataset.tone = s.tone;
-  if ($("status-text").textContent !== s.text) $("status-text").textContent = s.text;
-  const a = $("status-action");
-  if (s.action) { a.hidden = false; a.textContent = s.action[0]; a.onclick = s.action[1]; } else a.hidden = true;
-
-  $("rt-state").textContent = s.text;
-  const awake = ["ready", "waiting_for_guest", "setup_attention", "booting", "starting"].includes(state.runtime);
-  $("rt-toggle").textContent = awake ? "Sleep" : "Wake";
-}
-
-// ---------- icons: each tile glows in its icon's own colour ----------
-function sampleGlow(img, id) {
-  if (state.glow.has(id)) return state.glow.get(id);
-  try {
-    const c = document.createElement("canvas"); c.width = c.height = 24;
-    const g = c.getContext("2d", { willReadFrequently: true });
-    g.drawImage(img, 0, 0, 24, 24);
-    const d = g.getImageData(0, 0, 24, 24).data;
-    let r = 0, gg = 0, b = 0, n = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const a = d[i + 3], mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
-      if (a < 200 || mx - mn < 30) continue;          // skip transparent and grey pixels
-      r += d[i]; gg += d[i + 1]; b += d[i + 2]; n++;
-    }
-    const v = n ? `${(r / n) | 0}, ${(gg / n) | 0}, ${(b / n) | 0}` : "80, 120, 255";
-    state.glow.set(id, v);
-    return v;
-  } catch { return "80, 120, 255"; }
-}
-
-function attachTilt(tile) {
-  if (reduceMotion) return;
-  const icon = tile.querySelector(".tile-icon");
-  tile.addEventListener("pointermove", (e) => {
-    const r = tile.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5;
-    tile.style.setProperty("--ry", `${(x * 16).toFixed(1)}deg`);
-    tile.style.setProperty("--rx", `${(-y * 16).toFixed(1)}deg`);
-  });
-  tile.addEventListener("pointerleave", () => { tile.style.setProperty("--rx", "0deg"); tile.style.setProperty("--ry", "0deg"); });
-  icon.addEventListener("transitionend", () => {});
-}
-
-// ---------- shelf ----------
+const iconUrl = (id, extra = "") => `${API}/api/apps/icon?id=${encodeURIComponent(id)}${extra}`;
 function initials(name) { return (name || "?").trim().charAt(0).toUpperCase(); }
 
-function makeTile(app, i, firstPaint) {
+function makeTile(app, i, animate) {
   const node = $("tile-tpl").content.firstElementChild.cloneNode(true);
   node.dataset.id = app.id;
-  if (firstPaint) node.style.setProperty("--i", i); else node.style.animation = "none";
+  if (animate) node.style.setProperty("--i", i); else node.style.animation = "none";
   node.querySelector(".tile-name").textContent = app.name;
   node.title = `${app.name} ${app.version || ""}`.trim();
   const img = node.querySelector("img");
-  img.crossOrigin = "anonymous";
-  img.src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}`;
   img.onload = () => {
     img.hidden = false;
     node.querySelector(".fallback-icon")?.remove();
     delete node.dataset.iconRetry;
-    node.style.setProperty("--glow", sampleGlow(img, app.id));
   };
   img.onerror = () => {
     if (node.querySelector(".fallback-icon")) return;
@@ -145,140 +333,197 @@ function makeTile(app, i, firstPaint) {
     img.hidden = true; img.after(f);
     node.dataset.iconRetry = String(Date.now() + 30000);
   };
-  if (state.glow.has(app.id)) node.style.setProperty("--glow", state.glow.get(app.id));
-  if (state.justInstalled.has(app.id)) { node.classList.add("pop"); state.justInstalled.delete(app.id); }
-  node.addEventListener("click", () => app.builtin ? addBuiltin(app) : openApp(app));
+  img.src = iconUrl(app.id);
+  if (state.justInstalled.has(app.id)) { node.style.animation = ""; node.classList.add("pop"); state.justInstalled.delete(app.id); }
+  node.addEventListener("click", () => (app.builtin ? addBuiltin(app) : openApp(app)));
   node.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!app.builtin) showMenu(e.clientX, e.clientY, app); });
-  attachTilt(node);
   return node;
 }
 
 function syncTileState(node, app) {
   if (node.dataset.iconRetry && Date.now() >= Number(node.dataset.iconRetry)) {
     node.dataset.iconRetry = String(Date.now() + 30000);
-    node.querySelector("img").src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}&t=${Date.now()}`;
+    node.querySelector("img").src = iconUrl(app.id, `&t=${Date.now()}`);
   }
   const busy = state.busy.has(app.id);
   const running = state.running.has(app.name);
   node.toggleAttribute("data-busy", busy);
   node.toggleAttribute("data-running", running && !busy);
-  const note = busy ? "Opening…" : running ? "Open" : app.requires_arm64_translation ? "Apple silicon only" : "";
-  const el = node.querySelector(".tile-note");
-  if (el.textContent !== note) el.textContent = note;
+  const note = busy ? "Opening…" : running ? "Open" : app.builtin ? "Add" : app.requires_arm64_translation ? "Apple silicon only" : "";
+  setText(node.querySelector(".tile-note"), note);
+}
+
+// Puts exactly these nodes in parent, in this order, moving only what is out of place
+// (re-inserting a node would restart its animation and reload nothing, but it flickers).
+function arrange(parent, nodes) {
+  let ref = parent.firstElementChild;
+  for (const n of nodes) {
+    if (n === ref) ref = ref.nextElementSibling;
+    else parent.insertBefore(n, ref);
+  }
+  while (ref) { const next = ref.nextElementSibling; ref.remove(); ref = next; }
+}
+
+const tileCache = new Map();        // "lib:<id>" / "sys:<id>:<registered>" -> tile
+const fixedTiles = {};              // the install, folder, suggestion and add tiles
+function cachedTile(key, make) {
+  let n = tileCache.get(key);
+  if (!n) { n = make(); tileCache.set(key, n); }
+  return n;
 }
 
 function installTile(job) {
-  let node = document.querySelector(".tile.installing");
+  let node = fixedTiles.install;
   if (!node) {
-    node = document.createElement("div");
+    node = fixedTiles.install = document.createElement("div");
     node.className = "tile installing";
+    node.style.animation = "none";
     node.innerHTML = `<span class="tile-icon"><span class="ring-box"><span class="ring"></span></span></span>
                       <span class="tile-name"></span><span class="tile-note"></span>`;
-    $("shelf").appendChild(node);
   }
   node.style.setProperty("--p", job.percent || 0);
-  node.querySelector(".tile-name").textContent = (job.file || "App").replace(/\.(dmg|pkg|mpkg|zip|tgz|tar|gz|app)$/i, "");
-  node.querySelector(".tile-note").textContent = job.stage || "Installing…";
+  setText(node.querySelector(".tile-name"), (job.file || "App").replace(/\.(dmg|pkg|mpkg|zip|tgz|tar|gz|app)$/i, ""));
+  setText(node.querySelector(".tile-note"), job.stage || "Installing…");
+  return node;
 }
 
+function folderTile() {
+  let folder = fixedTiles.folder;
+  if (folder) return folder;
+  folder = fixedTiles.folder = document.createElement("button");
+  folder.className = "tile system-folder";
+  folder.style.animation = "none";
+  folder.setAttribute("aria-haspopup", "dialog");
+  folder.innerHTML = `<span class="tile-icon"><span class="folder-preview"></span></span><span class="tile-name">System apps</span><span class="tile-note">${SYSTEM_APPS.length} apps</span>`;
+  for (const app of SYSTEM_APPS.slice(0, 4)) {
+    const mini = document.createElement("span");
+    mini.className = "folder-mini";
+    const img = document.createElement("img"), fallback = document.createElement("span");
+    img.alt = ""; img.hidden = true; fallback.textContent = initials(app.name);
+    img.onload = () => { img.hidden = false; fallback.hidden = true; };
+    img.onerror = () => { img.hidden = true; fallback.hidden = false; };
+    img.src = iconUrl(app.id);
+    mini.dataset.id = app.id; mini.append(img, fallback);
+    folder.querySelector(".folder-preview").appendChild(mini);
+  }
+  folder.onclick = () => $("system-apps").showModal();
+  return folder;
+}
+
+function suggestTile(b) {
+  const key = "suggest:" + b.id;
+  if (fixedTiles[key]) return fixedTiles[key];
+  const s = fixedTiles[key] = document.createElement("button");
+  s.className = "tile suggest-tile";
+  s.style.animation = "none";
+  s.innerHTML = `<span class="tile-icon">${b.icon}</span><span class="tile-name"></span><span class="tile-note">Built into macOS · Add</span>`;
+  s.querySelector(".tile-name").textContent = b.name;
+  s.title = `Add ${b.name} to your apps`;
+  s.onclick = () => addBuiltin(b);
+  return s;
+}
+
+function addTile() {
+  if (fixedTiles.add) return fixedTiles.add;
+  const add = fixedTiles.add = document.createElement("button");
+  add.className = "tile add-tile";
+  add.style.animation = "none";
+  add.innerHTML = `<span class="tile-icon"><span class="add-box"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></span>
+                   <span class="tile-name">Add app</span><span class="tile-note">or drop a file</span>`;
+  add.onclick = addApp;
+  return add;
+}
+
+let shelfPainted = false;
 function renderApps() {
+  if (!state.appsLoaded) return;
   const shelf = $("shelf");
-  const installing = state.install && state.install.running;
-  // The shelf also contains the built-in app suggestions and Add app on a fresh install.
-  $("empty").hidden = true;
+  $("shelf-loading").hidden = true;
   shelf.hidden = false;
-  $("count").hidden = state.apps.length === 0;
-  $("count").textContent = state.apps.length;
+  const q = state.query.trim().toLowerCase();
+  const matches = (app) => !q || app.name.toLowerCase().includes(q);
+  const installing = state.install && state.install.running;
+  const animate = !shelfPainted; shelfPainted = true;
 
-  // Keyed update: tiles stay put (no re-entrance animation) when only their state changes.
-  const firstPaint = !shelf.dataset.painted; shelf.dataset.painted = "1";
   const libraryApps = state.apps.filter((app) => !SYSTEM_APP_IDS.has(app.id));
-  const keep = new Set(libraryApps.map((a) => a.id));
-  shelf.querySelectorAll(".tile[data-id]").forEach((n) => { if (!keep.has(n.dataset.id)) n.remove(); });
-  libraryApps.forEach((app, i) => {
-    let node = shelf.querySelector(`.tile[data-id="${CSS.escape(app.id)}"]`);
-    if (!node) {
-      node = makeTile(app, i, firstPaint);
-      const inst = shelf.querySelector(".tile.installing");
-      shelf.insertBefore(node, inst);
-    }
+  const order = [];
+  const live = new Set();
+  libraryApps.filter(matches).forEach((app, i) => {
+    const key = "lib:" + app.id; live.add(key);
+    const node = cachedTile(key, () => makeTile(app, i, animate));
     syncTileState(node, app);
+    order.push(node);
   });
-  renderSystemApps(shelf);
-  if (installing) installTile(state.install);
-  else shelf.querySelector(".tile.installing")?.remove();
+  for (const app of libraryApps) live.add("lib:" + app.id);
 
-  // Apps that come with macOS, offered until they're in the library.
-  for (const b of BUILTIN_APPS) {
-    let s = shelf.querySelector(`.suggest-tile[data-builtin="${b.id}"]`);
-    const show = !state.apps.some((a) => a.id === b.id) && !(installing && state.install.file === b.path.split("/").pop());
-    if (!show) { s?.remove(); continue; }
-    if (!s) {
-      s = document.createElement("button");
-      s.className = "tile suggest-tile";
-      s.dataset.builtin = b.id;
-      s.innerHTML = `<span class="tile-icon">${b.icon}</span><span class="tile-name"></span><span class="tile-note">Built into macOS · Add</span>`;
-      s.querySelector(".tile-name").textContent = b.name;
-      s.title = `Add ${b.name} to your apps`;
-      s.onclick = () => addBuiltin(b);
+  // Searching also finds the apps that ship with macOS.
+  if (q) for (const app of SYSTEM_APPS.filter(matches)) {
+    const registered = state.apps.find((entry) => entry.id === app.id);
+    const visible = registered || { ...app, builtin: true };
+    const key = `sys:${app.id}:${!!registered}`; live.add(key);
+    const node = cachedTile(key, () => makeTile(visible, 0, false));
+    syncTileState(node, visible);
+    order.push(node);
+  }
+  for (const key of [...tileCache.keys()]) if (!live.has(key)) tileCache.delete(key);
+
+  if (installing) order.push(installTile(state.install));
+  if (!q) {
+    order.push(folderTile());
+    for (const b of BUILTIN_APPS) {
+      const show = !state.apps.some((a) => a.id === b.id) && !(installing && state.install.file === b.path.split("/").pop());
+      if (show) order.push(suggestTile(b));
     }
-    shelf.appendChild(s);
+    order.push(addTile());
   }
+  arrange(shelf, order);
+  renderSystemApps();
 
-  // A dashed "Add app" tile always closes the shelf.
-  let add = shelf.querySelector(".add-tile");
-  if (!add) {
-    add = document.createElement("button");
-    add.className = "tile add-tile";
-    add.style.setProperty("--i", state.apps.length);
-    add.innerHTML = `<span class="tile-icon"><span class="add-box"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></span>
-                     <span class="tile-name">Add app</span><span class="tile-note">or drop a file</span>`;
-    add.onclick = addApp;
-  }
-  shelf.appendChild(add);
+  const none = $("shelf-none");
+  none.hidden = order.length > 0;
+  if (!order.length) none.textContent = `No app matches “${state.query.trim()}”.`;
+  const open = state.wins.length;
+  setText($("apps-sub"), libraryApps.length
+    ? `${libraryApps.length} app${libraryApps.length > 1 ? "s" : ""}` + (open ? ` · ${open} window${open > 1 ? "s" : ""} open` : " · each opens in its own window")
+    : "Each app opens in its own window on your desktop.");
 }
 
-function renderSystemApps(shelf) {
-  let folder = shelf.querySelector(".system-folder");
-  if (!folder) {
-    folder = document.createElement("button");
-    folder.className = "tile system-folder";
-    folder.setAttribute("aria-haspopup", "dialog");
-    folder.innerHTML = `<span class="tile-icon"><span class="folder-preview"></span></span><span class="tile-name">System Apps</span><span class="tile-note">${SYSTEM_APPS.length} apps</span>`;
-    for (const app of SYSTEM_APPS.slice(0, 4)) {
-      const mini = document.createElement("span");
-      mini.className = "folder-mini";
-      const img = document.createElement("img"), fallback = document.createElement("span");
-      img.alt = ""; fallback.textContent = initials(app.name);
-      img.onload = () => { img.hidden = false; fallback.hidden = true; };
-      img.onerror = () => { img.hidden = true; fallback.hidden = false; };
-      img.src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}`;
-      mini.dataset.id = app.id; mini.append(img, fallback);
-      folder.querySelector(".folder-preview").appendChild(mini);
-    }
-    folder.onclick = () => $("system-apps").showModal();
-    attachTilt(folder);
-    shelf.appendChild(folder);
-  }
+// The System apps dialog, and the four previews on its folder tile.
+function renderSystemApps() {
+  const grid = $("system-apps-grid");
+  const folder = folderTile();
   for (const app of SYSTEM_APPS) {
     const registered = state.apps.find((entry) => entry.id === app.id);
     const visible = registered || { ...app, builtin: true };
-    let tile = $("system-apps-grid").querySelector(`.tile[data-id="${app.id}"]`);
+    let tile = grid.querySelector(`.tile[data-id="${app.id}"]`);
     // Replace the initial shortcut once its real icon and launch entry arrive.
-    if (tile && tile.dataset.registered !== String(!!registered)) { tile.remove(); tile = null; }
+    if (tile && tile.dataset.registered !== String(!!registered)) {
+      const fresh = makeTile(visible, 0, false);
+      fresh.dataset.registered = String(!!registered);
+      tile.replaceWith(fresh); tile = fresh;
+    }
     if (!tile) {
       tile = makeTile(visible, 0, false);
       tile.dataset.registered = String(!!registered);
-      $("system-apps-grid").appendChild(tile);
+      grid.appendChild(tile);
     }
     syncTileState(tile, visible);
     const mini = folder.querySelector(`.folder-mini[data-id="${app.id}"]`);
     if (registered && mini && !mini.dataset.registered) {   // only the first four have a preview
       mini.dataset.registered = "1";
-      mini.querySelector("img").src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}&ready=1`;
+      mini.querySelector("img").src = iconUrl(app.id, "&ready=1");
     }
   }
 }
+
+$("app-search").addEventListener("input", (e) => { state.query = e.target.value; renderApps(); });
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && state.view === "apps") { e.preventDefault(); $("app-search").focus(); $("app-search").select(); }
+  if (e.key === "Escape") {
+    hideMenu();
+    if (document.activeElement === $("app-search") && state.query) { $("app-search").value = ""; state.query = ""; renderApps(); }
+  }
+});
 
 async function openApp(app) {
   if (state.busy.has(app.id)) return;
@@ -287,7 +532,7 @@ async function openApp(app) {
     const r = await api("/api/apps/launch", { method: "POST", body: app.id });
     if (r.ok === false) toast(r.error || `${app.name} couldn't open.`, "bad");
     else if (r.hint) toast(r.hint);
-  } catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); }
+  } catch { toast(NO_SERVICE, "bad"); }
   // Keep bouncing until its window shows up (or give up after a while).
   const t0 = Date.now();
   let checked = false;
@@ -313,60 +558,37 @@ async function openApp(app) {
 
 // ---------- installing ----------
 async function addApp() {
-  const pick = await api("/api/dialog/pick-app", { method: "POST" });
+  let pick;
+  try { pick = await api("/api/dialog/pick-app", { method: "POST" }); } catch { toast(NO_SERVICE, "bad"); return; }
   if (!pick.ok) return;
   installFile(pick.path);
 }
-
-const BUILTIN_APPS = [
-  {
-    id: "com.apple.Safari", name: "Safari", path: "/Applications/Safari.app",
-    icon: `<svg class="builtin-icon" viewBox="0 0 64 64" aria-hidden="true">
-      <defs><linearGradient id="sf-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1ec8ff"/><stop offset="1" stop-color="#1a6dff"/></linearGradient></defs>
-      <rect x="4" y="4" width="56" height="56" rx="14" fill="#fff"/>
-      <circle cx="32" cy="32" r="22" fill="url(#sf-g)"/>
-      <path d="M44 20 L35 35 L29 29 Z" fill="#ff3b30"/><path d="M20 44 L29 29 L35 35 Z" fill="#fff"/>
-    </svg>`,
-  },
-  {
-    // Sign in with an Apple ID there; apps downloaded from it join this library by themselves.
-    id: "com.apple.AppStore", name: "App Store", path: "/System/Applications/App Store.app",
-    icon: `<svg class="builtin-icon" viewBox="0 0 64 64" aria-hidden="true">
-      <defs><linearGradient id="as-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1dc0fb"/><stop offset="1" stop-color="#1a74f0"/></linearGradient></defs>
-      <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#as-g)"/>
-      <g stroke="#fff" stroke-width="4.5" stroke-linecap="round" fill="none">
-        <path d="M27 17 L42 43"/><path d="M37 17 L22 43"/><path d="M17 38 H47"/>
-      </g>
-    </svg>`,
-  },
-];
 
 async function addBuiltin(b) {
   if (state.install && state.install.running) { toast("Another app is being added. One moment."); return; }
   let r;
   try { r = await api("/api/apps/add-builtin", { method: "POST", body: b.path }); }
-  catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); return; }
+  catch { toast(NO_SERVICE, "bad"); return; }
   if (!r.ok) { toast(r.error || `Couldn't add ${b.name}.`, "bad"); return; }
   state.install = { running: true, job: r.job, percent: 5, stage: "Getting ready", file: b.path.split("/").pop() };
   renderApps();
-  pollInstall();
+  runTask(installTask);
 }
 
 async function installFile(path) {
   const name = path.split(/[\\/]/).pop();
   let r;
   try { r = await api("/api/apps/install", { method: "POST", body: path }); }
-  catch { toast("WSM's background service isn't responding. Close and reopen WSM.", "bad"); return; }
+  catch { toast(NO_SERVICE, "bad"); return; }
   if (!r.ok) { toast(r.error || `Couldn't install ${name}.`, "bad"); return; }
   state.install = { running: true, job: r.job, percent: 2, stage: "Getting ready", file: name };
+  if (state.view !== "apps") setView("apps");
   renderApps();
-  pollInstall();
+  runTask(installTask);
 }
 
 // Installs can also start from File Explorer, so the library always watches for them.
-let installTimer;
 async function pollInstall() {
-  clearTimeout(installTimer);
   let s;
   try { s = await api("/api/apps/install/status"); } catch { s = null; }
   if (s && s.job) {
@@ -390,39 +612,14 @@ async function pollInstall() {
     }
     if (s.done) state.lastJobSeen = s.job;
   } else if (s && !state.lastJobSeen) state.lastJobSeen = -1;
-  installTimer = setTimeout(pollInstall, state.install && state.install.running ? 500 : 2000);
 }
 
 // Drop a Mac app anywhere on the window to install it. The page can't see file paths, so it
 // hands the files to WSM's window, which posts the real path back.
-window.chrome?.webview?.addEventListener("message", (e) => {
-  if (e.data?.installPath) installFile(e.data.installPath);
-  if (e.data?.type !== "runtimePassword") return;
-  const message = $("password-message");
-  if (e.data.action === "capabilities") {
-    $("macos-account-settings").hidden = !e.data.ok;
-  } else if (e.data.action === "get") {
-    if (!$("settings").classList.contains("open")) return;
-    if (e.data.ok) {
-      $("runtime-password").value = e.data.password;
-      $("runtime-password").type = "text";
-      $("show-runtime-password").textContent = "Hide";
-      message.textContent = "";
-    } else message.textContent = e.data.message || "Password is unavailable.";
-  } else if (e.data.action === "set") {
-    $("save-runtime-password").disabled = false;
-    message.textContent = e.data.ok ? "Password updated." : (e.data.message || "Password could not be changed.");
-    if (e.data.ok) {
-      $("new-runtime-password").value = ""; $("confirm-runtime-password").value = "";
-      $("password-change-form").hidden = true;
-      $("runtime-password").value = ""; $("runtime-password").type = "password";
-      $("show-runtime-password").textContent = "Show";
-    }
-  }
-});
-window.chrome?.webview?.postMessage("runtime-password:capabilities");
+host?.addEventListener("message", (e) => { if (e.data?.installPath) installFile(e.data.installPath); });
 let dragDepth = 0;
-document.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; document.body.classList.add("dropping"); });
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+document.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; document.body.classList.add("dropping"); });
 document.addEventListener("dragover", (e) => e.preventDefault());
 document.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dropping"); } });
 document.addEventListener("drop", (e) => {
@@ -430,8 +627,7 @@ document.addEventListener("drop", (e) => {
   dragDepth = 0;
   document.body.classList.remove("dropping");
   const files = e.dataTransfer?.files;
-  if (files?.length && window.chrome?.webview?.postMessageWithAdditionalObjects)
-    window.chrome.webview.postMessageWithAdditionalObjects("install", files);
+  if (files?.length && host?.postMessageWithAdditionalObjects) host.postMessageWithAdditionalObjects("install", files);
   else if (files?.length) toast("Drop files on the WSM window to install them.");
 });
 
@@ -451,313 +647,42 @@ $("menu").addEventListener("click", async (e) => {
   if (!app) return;
   if (act === "open") openApp(app);
   if (act === "remove") {
-    const tile = document.querySelector(`.tile[data-id="${CSS.escape(app.id)}"]`);
+    if (!await ask({ title: `Uninstall ${app.name}?`, body: "The app is removed from macOS, your Desktop and the Start menu.", confirm: "Uninstall", danger: true })) return;
+    const tile = tileCache.get("lib:" + app.id);
     if (tile && !reduceMotion) {
-      tile.animate([{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.6)", filter: "blur(4px)" }],
-                   { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)", fill: "forwards" });
-      await new Promise((r) => setTimeout(r, 300));
+      tile.animate([{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.6)" }],
+                   { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)", fill: "forwards" });
+      await new Promise((r) => setTimeout(r, 240));
     }
-    await api("/api/apps/remove", { method: "POST", body: app.id });
-    toast(`Uninstalled ${app.name}.`);
+    try { await api("/api/apps/remove", { method: "POST", body: app.id }); toast(`Uninstalled ${app.name}.`); }
+    catch { toast(NO_SERVICE, "bad"); }
+    tileCache.delete("lib:" + app.id);
     refreshApps();
   }
 });
 document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) hideMenu(); });
+window.addEventListener("blur", hideMenu);
+// Dialogs close when the backdrop is clicked.
+for (const id of ["system-apps", "ask"]) $(id).addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 
-// ---------- settings ----------
-function setSettings(open) {
-  $("settings").classList.toggle("open", open);
-  $("settings").setAttribute("aria-hidden", String(!open));
-  $("scrim").hidden = !open;
-  requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale(); }
-  else {
-    $("runtime-password").value = ""; $("runtime-password").type = "password";
-    $("show-runtime-password").textContent = "Show";
-    $("new-runtime-password").value = ""; $("confirm-runtime-password").value = "";
-    $("password-change-form").hidden = true; $("password-message").textContent = "";
-  }
-}
-$("open-settings").onclick = () => setSettings(true);
-$("close-settings").onclick = () => setSettings(false);
-$("scrim").onclick = () => setSettings(false);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { hideMenu(); setSettings(false); } });
-
-async function restartRuntime() {
-  await api("/api/vm/start", { method: "POST" });
-  refreshRuntime();
-}
-$("rt-toggle").onclick = async () => {
-  const awake = ["ready", "waiting_for_guest", "setup_attention", "booting", "starting"].includes(state.runtime);
-  await api(awake ? "/api/vm/sleep" : "/api/vm/start", { method: "POST" });
-  refreshRuntime();
-};
-$("rt-stop").onclick = async () => {
-  if (!confirm("Shut down macOS? Open Mac apps will close.")) return;
-  const r = await api("/api/vm/stop", { method: "POST" });
-  if (!r.ok) toast(r.error || "Couldn't shut down the runtime.", "bad");
-  refreshRuntime();
-};
-// ---------- runtime resources (memory, CPU cores) ----------
-let resourcesLoaded = null;
-async function refreshResources() {
-  let r;
-  try { r = await api("/api/settings/resources"); } catch { return; }
-  if (!r || !r.cpus) { $("resources-row").hidden = true; return; }
-  resourcesLoaded = r;
-  const mem = $("res-memory"), cpu = $("res-cpus");
-  mem.replaceChildren(); cpu.replaceChildren();
-  const memChoices = new Set([4096, 5120, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768, 49152, 65536, r.memory_mib]);
-  [...memChoices].filter((m) => m >= 4096 && (m <= r.max_mib || m === r.memory_mib)).sort((a, b) => a - b).forEach((m) => {
-    const o = document.createElement("option"); o.value = m;
-    o.textContent = `${(m / 1024).toFixed(m % 1024 ? 1 : 0)} GB` + (m === 5120 ? " (default)" : "");
-    mem.appendChild(o);
-  });
-  const cpuChoices = new Set([2, 4, 6, 8, 10, 12, 14, 16, r.cpus]);
-  [...cpuChoices].filter((c) => c >= 2 && (c <= r.max_cpus || c === r.cpus)).sort((a, b) => a - b).forEach((c) => {
-    const o = document.createElement("option"); o.value = c;
-    o.textContent = `${c}` + (c === 4 ? " (default)" : "");
-    cpu.appendChild(o);
-  });
-  mem.value = String(r.memory_mib); cpu.value = String(r.cpus);
-  $("res-apply").disabled = true;
-  $("resources-note").textContent = `This PC has ${(r.host_mib / 1024).toFixed(0)} GB of memory and ${r.host_cpus} logical cores. ` +
-    "More memory and cores help large apps such as Xcode; macOS uses them only while it runs.";
-  $("resources-row").hidden = false;
-}
-const resourcesChanged = () => {
-  if (!resourcesLoaded) return;
-  $("res-apply").disabled = Number($("res-memory").value) === resourcesLoaded.memory_mib && Number($("res-cpus").value) === resourcesLoaded.cpus;
-};
-$("res-memory").onchange = resourcesChanged;
-$("res-cpus").onchange = resourcesChanged;
-$("res-apply").onclick = async () => {
-  const b = $("res-apply"); b.disabled = true;
-  let r;
-  try { r = await api("/api/settings/resources", { method: "POST", body: `${$("res-cpus").value} ${$("res-memory").value}` }); }
-  catch { r = { ok: false }; }
-  if (!r.ok) { toast(r.error || "Couldn't change the runtime's resources.", "bad"); await refreshResources(); return; }
-  await refreshResources();
-  if (r.restart_needed && confirm("Restart macOS now to use the new resources? Open Mac apps will close.")) {
-    const s = await api("/api/vm/stop", { method: "POST" });
-    if (s.ok) await api("/api/vm/start", { method: "POST" });
-    refreshRuntime();
-    toast("macOS is restarting with the new resources.");
-  } else if (r.restart_needed) {
-    toast("Saved. The new resources apply the next time macOS starts.");
-  } else toast("Saved.");
-};
-
-// ---------- WSM updates ----------
-let updateState = null, updatePoll = null;
-async function refreshUpdate() {
-  let u;
-  try { u = await api("/api/update/status"); } catch { return; }
-  updateState = u;
-  $("update-current").textContent = u.current || "";
-  const b = $("update-action"), note = $("update-note");
-  const auto = $("update-auto"); auto.setAttribute("aria-pressed", String(!!u.automatic)); auto.textContent = u.automatic ? "On" : "Off";
-  b.disabled = !!(u.checking || u.installing);
-  if (u.installing) { note.textContent = `Installing WSM ${u.latest}… WSM closes and opens again.`; b.textContent = "Updating"; }
-  else if (u.checking) { note.textContent = "Checking for updates…"; b.textContent = "Checking"; }
-  else if (u.available) { note.textContent = `WSM ${u.latest} is available.` + (u.winget ? " It installs through winget." : ""); b.textContent = `Update to ${u.latest}`; }
-  else if (u.error) { note.textContent = u.error; b.textContent = "Check now"; }
-  else if (u.checked_at) { note.textContent = `Up to date. Last checked ${new Date(u.checked_at * 1000).toLocaleString()}.`; b.textContent = "Check now"; }
-  else { note.textContent = "Checks for updates once a day."; b.textContent = "Check now"; }
-  clearTimeout(updatePoll);
-  if (u.checking && $("settings").classList.contains("open")) updatePoll = setTimeout(refreshUpdate, 1500);
-}
-$("update-action").onclick = async () => {
-  if (updateState?.available) {
-    if (!confirm(`Install WSM ${updateState.latest} now? macOS shuts down and WSM closes during the update. Save your work in Mac apps first.`)) return;
-    $("update-action").disabled = true;
-    const r = await api("/api/update/install", { method: "POST" });
-    if (!r.ok) toast(r.error || "The update couldn't be started.", "bad");
-    else toast("Installing the update. WSM opens again when it's done.");
-  } else {
-    await api("/api/update/check", { method: "POST" });
-  }
-  refreshUpdate();
-};
-$("update-auto").onclick = async () => {
-  const on = $("update-auto").getAttribute("aria-pressed") !== "true";
-  const r = await api("/api/update/auto", { method: "POST", body: on ? "on" : "off" });
-  if (!r.ok) toast("Couldn't change the update setting.", "bad");
-  refreshUpdate();
-};
-
-async function refreshUiScale() {
-  let r;
-  try { r = await api("/api/settings/ui-scale"); } catch { return; }
-  $("ui-scale-select").value = r.setting;
-  $("ui-scale-note").textContent = "How big Mac apps and their text appear. Auto matches Windows' display scaling" +
-    (r.setting === "auto" ? ` (${r.scale}% on this PC).` : ".");
-}
-$("ui-scale-select").onchange = async () => {
-  const sel = $("ui-scale-select");
-  sel.disabled = true;
-  try {
-    const r = await api("/api/settings/ui-scale", { method: "POST", body: sel.value });
-    if (!r.ok) toast("Couldn't change the size.", "bad");
-  } catch { toast("Couldn't change the size.", "bad"); }
-  sel.disabled = false;
-  refreshUiScale();
-};
-
-async function refreshIdleShutdown() {
-  let r;
-  try { r = await api("/api/settings/idle-shutdown"); } catch { return; }
-  const b = $("idle-shutdown-toggle");
-  b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
-  if (r.host_mib && r.host_mib <= 8 * 1024 && !r.enabled)
-    $("idle-shutdown-note").textContent = "Recommended on this PC: shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Windows; the next app takes longer to open.";
-}
-$("idle-shutdown-toggle").onclick = async () => {
-  const b = $("idle-shutdown-toggle"); const on = b.getAttribute("aria-pressed") !== "true";
-  b.disabled = true;
-  try {
-    const r = await api("/api/settings/idle-shutdown", { method: "POST", body: on ? "on" : "off" });
-    if (!r.ok) toast("Couldn't change the setting.", "bad");
-  } catch { toast("Couldn't change the setting.", "bad"); }
-  b.disabled = false;
-  refreshIdleShutdown();
-};
-
-async function refreshAutoStart() {
-  try {
-    const r = await api("/api/settings/auto-start");
-    const b = $("auto-start-toggle"); b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
-  } catch { toast("Couldn't read startup settings.", "bad"); }
-}
-$("auto-start-toggle").onclick = async () => {
-  const b = $("auto-start-toggle"); const enabled = b.getAttribute("aria-pressed") !== "true";
-  b.disabled = true;
-  try {
-    const r = await api("/api/settings/auto-start", { method: "POST", body: enabled ? "on" : "off" });
-    if (!r.ok) toast("Couldn't change startup settings.", "bad");
-    await refreshAutoStart();
-  } catch { toast("Couldn't change startup settings.", "bad"); }
-  finally { b.disabled = false; }
-};
-async function refreshUsbDevices() {
-  const list = $("usb-devices");
-  list.textContent = "Looking for Apple USB devices…";
-  try {
-    const r = await api("/api/usb/devices");
-    if (!r.ok) { list.textContent = r.error || "USB support is unavailable."; return; }
-    list.replaceChildren();
-    if (!r.devices.length) { list.textContent = "No iPhone, iPad or USB Bluetooth adapter found."; return; }
-    for (const d of r.devices) {
-      const row = document.createElement("div"); row.className = "row";
-      const name = document.createElement("span");
-      const hex = (n) => (n ?? 0x05ac).toString(16).padStart(4, "0");
-      name.textContent = `${d.kind === "bluetooth" ? "Bluetooth adapter" : "Apple device"} · ${hex(d.vendor)}:${hex(d.product)} · ${d.bus}:${d.address}`;
-      const button = document.createElement("button"); button.className = "btn";
-      button.textContent = d.attached ? "Disconnect" : "Connect";
-      button.onclick = async () => {
-        button.disabled = true;
-        try {
-          const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", {
-            method: "POST", body: `${d.bus} ${d.address} ${d.product} ${d.vendor ?? 1452}`
-          });
-          if (!result.ok) toast(result.error || "Couldn't change USB connection.", "bad");
-        } catch { toast("Couldn't change USB connection.", "bad"); }
-        await refreshUsbDevices();
-      };
-      row.append(name, button); list.appendChild(row);
-    }
-  } catch { list.textContent = "Couldn't list USB devices."; }
-}
-$("usb-refresh").onclick = refreshUsbDevices;
-$("open-shared").onclick = async () => {
-  const r = await api("/api/fs/open", { method: "POST" });
-  if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
-};
-$("export-report").onclick = async () => {
-  const r = await api("/api/diagnostics/export", { method: "POST" });
-  toast(r.ok ? `Report saved to ${r.path}` : "Couldn't save the report.", r.ok ? "ok" : "bad");
-};
-$("show-runtime-password").onclick = () => {
-  const input = $("runtime-password");
-  if (input.type === "text") { input.value = ""; input.type = "password"; $("show-runtime-password").textContent = "Show"; return; }
-  if (!window.chrome?.webview) { $("password-message").textContent = "Open WSM Manager to view the runtime password."; return; }
-  window.chrome.webview.postMessage("runtime-password:get");
-};
-$("change-runtime-password").onclick = () => { $("password-change-form").hidden = !$("password-change-form").hidden; };
-$("save-runtime-password").onclick = () => {
-  const value = $("new-runtime-password").value;
-  const message = $("password-message");
-  if (value !== $("confirm-runtime-password").value) { message.textContent = "Passwords do not match."; return; }
-  if (value.length < 8 || value.length > 128 || !/^[\x20-\x7e]+$/.test(value)) {
-    message.textContent = "Use 8–128 standard printable characters."; return;
-  }
-  if (!window.chrome?.webview) { message.textContent = "Open WSM Manager to change the password."; return; }
-  $("save-runtime-password").disabled = true; message.textContent = "Changing password…";
-  window.chrome.webview.postMessage("runtime-password:set:" + value);
-};
 $("add-app").onclick = addApp;
-$("empty-add").onclick = addApp;
 
-// ---------- toast ----------
-let toastTimer;
-function toast(msg, tone = "") {
-  const t = $("toast");
-  t.hidden = true; void t.offsetWidth;          // restart the entrance animation
-  t.textContent = msg; t.dataset.tone = tone; t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), tone === "bad" ? 7000 : 4200);
-}
-
-// ---------- polling ----------
 async function refreshApps() {
-  try { state.apps = await api("/api/apps"); if (!Array.isArray(state.apps)) state.apps = []; } catch { state.apps = []; }
-  renderApps();
-}
-async function refreshRuntime() {
   try {
-    const [vm, setup, wins] = await Promise.all([api("/api/vm/status"), api("/api/provision/status"), api("/api/windows")]);
-    state.runtime = setup && setup.vm_exists === false ? "not_installed" : vm.state;
-    state.setup = setup;
-    state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
-    if (vm.ram_mb) {
-      const used = vm.working_set_mb || 0;
-      $("rt-mem").textContent = used
-        ? `${(used / 1024).toFixed(1)} GB in use of ${(vm.ram_mb / 1024).toFixed(0)} GB`
-        : `Up to ${(vm.ram_mb / 1024).toFixed(0)} GB while Mac apps are open`;
-      $("rt-meter").style.width = `${Math.min(100, (used / vm.ram_mb) * 100).toFixed(0)}%`;
-    }
-  } catch { state.runtime = "unknown"; }
-  renderStatus();
+    const apps = await api("/api/apps");
+    state.apps = Array.isArray(apps) ? apps : [];
+  } catch { state.apps = []; }
+  state.appsLoaded = true;
   renderApps();
 }
 
-// The runtime's disk speed matters more than anything else. Say so once if it's a hard disk.
-async function checkStorage() {
-  let s; try { s = await api("/api/system/storage"); } catch { return; }
-  if (!s || !s.drive) return;
-  $("storage-row").hidden = false;
-  $("storage-note").textContent = s.slow
-    ? `The runtime is on a hard disk (${s.drive}). Mac apps start much faster from an SSD.`
-    : `The runtime is on ${s.drive}${s.bus === "nvme" ? " (NVMe SSD)" : s.bus === "usb" ? " (USB drive)" : ""}.`;
-  let seen = false; try { seen = sessionStorage.getItem("wsm-slow-disk") === "1"; } catch {}
-  if (s.slow && !seen) {
-    toast(`Mac apps are on a hard disk (${s.drive}), so they'll start slowly. An SSD makes them start in seconds.`);
-    try { sessionStorage.setItem("wsm-slow-disk", "1"); } catch {}
-  }
-}
-
-$("free-space").onclick = async () => {
-  const r = await api("/api/vm/compact", { method: "POST" }).catch(() => null);
-  toast(r && r.ok ? "WSM will free up space the next time no Mac app is open for a few minutes." : "Couldn't schedule that. Try again.", r && r.ok ? "ok" : "bad");
-};
-
-refreshApps();
-refreshRuntime();
-pollInstall();
-checkStorage();
-setInterval(refreshRuntime, 2500);
+// ---------- start ----------
+every(refreshRuntime, 2500);
 // Pick up App Store registrations even if an automatic job starts and finishes between polls.
-setInterval(refreshApps, 10000);
+every(refreshApps, 10000);
+const installTask = every(pollInstall, () => (state.install && state.install.running ? 500 : 2000));
 
-// Deep link: WsmManager.exe --settings opens straight to Settings.
-if (location.hash === "#settings") setSettings(true);
+document.addEventListener("DOMContentLoaded", () => {
+  // Deep links: WsmManager.exe --settings opens "#settings"; any view name works.
+  setView(location.hash.slice(1) || "apps", { replace: false });
+});

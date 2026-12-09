@@ -52,3 +52,17 @@ add_test(NAME wsm_portable_tests COMMAND wsm_portable_tests)
 add_executable(wsm_mcp_tests wsm_mcp_tests.cpp ../src/wsm-runtime/src/mcp_image.cpp)
 target_link_libraries(wsm_mcp_tests PRIVATE wsm-appman windowscodecs ole32)
 add_test(NAME wsm_mcp_tests COMMAND wsm_mcp_tests)
+
+add_executable(wsm_vm_metrics_tests wsm_vm_metrics_tests.cpp)
+target_link_libraries(wsm_vm_metrics_tests PRIVATE wsm-appman)
+add_test(NAME wsm_vm_metrics_tests COMMAND wsm_vm_metrics_tests)
+
+add_executable(wsm_h264_convert_tests wsm_h264_convert_tests.cpp ../src/wsm-runtime/src/h264_encoder.cpp)
+target_include_directories(wsm_h264_convert_tests PRIVATE ../src/wsm-runtime/include)
+target_link_libraries(wsm_h264_convert_tests PRIVATE mfplat mfuuid mf ole32 oleaut32 winmm)
+add_test(NAME wsm_h264_convert_tests COMMAND wsm_h264_convert_tests)
+
+add_executable(wsm_remote_tls_tests wsm_remote_tls_tests.cpp ../src/wsm-runtime/src/remote_tls.cpp)
+target_include_directories(wsm_remote_tls_tests PRIVATE ../src/wsm-runtime/include)
+target_link_libraries(wsm_remote_tls_tests PRIVATE ws2_32 secur32 crypt32 ncrypt bcrypt)
+add_test(NAME wsm_remote_tls_tests COMMAND wsm_remote_tls_tests)

@@ -1815,6 +1815,26 @@ static const char* kInstructions =
     "mount; for builds, transfer the project into macOS first. For GUI work: take a screenshot, then click with "
     "coordinates from that image (mouse uses the latest screenshot's coordinates by default).";
 
+std::unique_ptr<Server> build_server(const std::set<std::string>& only, const std::set<std::string>& disabled) {
+    Server full("wsm", wsm::kWsmVersion, kInstructions);
+    register_core_tools(full);
+    register_gui_tools(full);
+    register_dev_tools(full);
+    auto server = std::make_unique<Server>("wsm", wsm::kWsmVersion, kInstructions);
+    for (const auto& t : full.tools()) {
+        if (!only.empty() && !only.count(t.name)) continue;
+        if (disabled.count(t.name)) continue;
+        server->add(t);
+    }
+    server->set_async(true);
+    return server;
+}
+
+void start_keep_awake() {
+    static std::once_flag once;
+    std::call_once(once, [] { std::thread(keep_awake_loop).detach(); });
+}
+
 int run_stdio(int argc, char** argv) {
     std::set<std::string> disabled, only;
     for (int i = 2; i < argc; ++i) {
@@ -1836,23 +1856,14 @@ int run_stdio(int argc, char** argv) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 
-    Server full("wsm", wsm::kWsmVersion, kInstructions);
-    register_core_tools(full);
-    register_gui_tools(full);
-    register_dev_tools(full);
-    Server server("wsm", wsm::kWsmVersion, kInstructions);
-    for (const auto& t : full.tools()) {
-        if (!only.empty() && !only.count(t.name)) continue;
-        if (disabled.count(t.name)) continue;
-        server.add(t);
-    }
-    server.set_async(true);
+    std::unique_ptr<Server> built = build_server(only, disabled);
+    Server& server = *built;
     server.set_sink([](const std::string& line) {
         std::fwrite(line.data(), 1, line.size(), stdout);
         std::fputc('\n', stdout);
         std::fflush(stdout);
     });
-    std::thread(keep_awake_loop).detach();
+    start_keep_awake();
     std::cerr << "wsm mcp " << wsm::kWsmVersion << ": " << server.tools().size() << " tools, WSM root " << wsm_root() << "\n";
 
     std::string line;

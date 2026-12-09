@@ -14,6 +14,7 @@
 #include "wsm/reims_registry.hpp"
 #include "wsm/terminal.hpp"
 #include "wsm/version.hpp"
+#include "wsm/remote_server.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -43,6 +44,7 @@ static void print_usage() {
               << "\n"
               << "AI agents:\n"
               << "  wsm mcp [--only=a,b] [--disable=a,b]   Model Context Protocol server on stdio (docs/MCP.md)\n"
+              << "  wsm remote [--lan] [--port N]   The Mac in a browser + MCP over HTTP (docs/REMOTE.md)\n"
               << "\n"
               << "Host and apps:\n"
               << "  wsm --version          Print the WSM version\n"
@@ -512,6 +514,7 @@ int main(int argc, char** argv) {
     if (cmd == "setup") return cmd_setup(argc, argv);
     if (cmd == "repair-access") return cmd_repair_access(argc, argv);
     if (cmd == "mcp") return wsm::mcp::run_stdio(argc, argv);
+    if (cmd == "remote") return wsm::remote::run(argc, argv);
 
     if (cmd == "snap-manager" && argc >= 3) {
         // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.

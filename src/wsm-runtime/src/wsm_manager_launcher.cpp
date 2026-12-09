@@ -6,6 +6,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <wrl.h>
 #include <WebView2.h>
@@ -127,6 +128,17 @@ void ensure_wsmd_running() {
     }
 }
 
+// Title bar in the page's theme. The page says which one it shows ("theme:light" / "theme:dark");
+// until it does (and on the always-dark setup wizard) the caption stays dark.
+void apply_caption_theme(HWND hwnd, bool light) {
+    BOOL dark = light ? FALSE : TRUE;
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    const COLORREF caption = light ? RGB(243, 244, 248) : RGB(16, 18, 26);
+    const COLORREF caption_text = light ? RGB(22, 26, 36) : RGB(243, 245, 251);
+    DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
+    DwmSetWindowAttribute(hwnd, 36 /* DWMWA_TEXT_COLOR */, &caption_text, sizeof(caption_text));
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case kPasswordResult: {
@@ -140,6 +152,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 RECT bounds{};
                 GetClientRect(hwnd, &bounds);
                 g_controller->put_Bounds(bounds);
+                // A minimized window reports the page as hidden, so it stops polling the service.
+                g_controller->put_IsVisible(wParam == SIZE_MINIMIZED ? FALSE : TRUE);
             }
             return 0;
         case WM_GETMINMAXINFO: {
@@ -191,11 +205,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     }
 
     // Enable Windows 11 Immersive Dark Titlebar & Mica Backdrop
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-    const COLORREF caption = RGB(16, 18, 26), caption_text = RGB(243, 245, 251);
-    DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
-    DwmSetWindowAttribute(hwnd, 36 /* DWMWA_TEXT_COLOR */, &caption_text, sizeof(caption_text));
+    apply_caption_theme(hwnd, false);
     DWORD backdrop = 2; /* DWMSBT_MAINWINDOW (Mica) */
     DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop, sizeof(backdrop));
 
@@ -249,6 +259,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                         LPWSTR raw_message = nullptr;
                                         if (trusted && SUCCEEDED(args->TryGetWebMessageAsString(&raw_message)) && raw_message) {
                                             std::wstring message(raw_message); CoTaskMemFree(raw_message);
+                                            // "open-url:<link>": a web link from the page, opened in the default browser.
+                                            const std::wstring open_prefix = L"open-url:";
+                                            if (message.rfind(open_prefix, 0) == 0) {
+                                                const std::wstring link = message.substr(open_prefix.size());
+                                                bool web = (link.rfind(L"http://", 0) == 0 || link.rfind(L"https://", 0) == 0) && link.size() < 2048;
+                                                for (wchar_t c : link) web = web && c > 0x20 && c < 0x7f && c != L'"' && c != L'\x27' && c != L'\x5c';
+                                                if (web) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                                return S_OK;
+                                            }
+                                            if (message == L"theme:light" || message == L"theme:dark") {
+                                                apply_caption_theme(hwnd, message == L"theme:light");
+                                                return S_OK;
+                                            }
                                             if (message == L"runtime-password:capabilities") {
                                                 send_password_result(L"capabilities", true, "");
                                                 return S_OK;
