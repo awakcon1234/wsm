@@ -165,6 +165,21 @@ The tools and their behaviour are those of [`wsm mcp`](MCP.md#tools), including 
 and mouse/keyboard control. Replies are plain JSON (no server-sent events); `GET /mcp` returns 405
 and `DELETE /mcp` ends nothing, since the server keeps no per-session state.
 
+**Uploading files.** An agent can send a file to the Mac with the same token. The file appears
+only once it is complete: it is written as `<name>.wsm-part.<pid>` and then renamed. Folders on
+the way are created.
+
+```bash
+curl -T build.zip -H "Authorization: Bearer <token>" \
+  "https://<host>:17430/api/files?path=~/uploads/build.zip&sha256=<hex>&mode=644"
+# {"ok":true,"path":"/Users/wsm/uploads/build.zip","size":1234,"sha256":"…"}
+```
+
+`sha256` and `mode` are optional. If the content doesn't match `sha256`, the answer is 422 and
+nothing is kept; if `path` is a folder, it is 409. The body needs a `Content-Length` (`curl -T`
+and `--data-binary @file` send one). `GET /api/files/download?path=` fetches a file back. To have
+the Mac fetch a URL itself, use the MCP `file_ops` tool with `action=download`.
+
 ## For WSM itself
 
 `wsmd` starts and stops the server for the WSM window (`/api/remote/status`, `start`, `stop`,

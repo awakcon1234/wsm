@@ -963,16 +963,69 @@ static Value job_snapshot(const std::string& id, long long offset, long long max
     return v;
 }
 
-static ToolResult job_result(const Value& v, const std::string& lead = {}) {
+// Job output as an agent wants to read it. strip_cr: a line redrawn with \r (progress bars,
+// download counters) keeps only what was drawn last. tail_lines: only the last N lines.
+static std::string shape_job_output(const std::string& raw, bool strip_cr, long long tail_lines, long long& dropped) {
+    dropped = 0;
+    std::string out;
+    if (strip_cr) {
+        out.reserve(raw.size());
+        size_t start = 0;
+        while (start < raw.size()) {
+            size_t nl = raw.find('\n', start);
+            const size_t end = nl == std::string::npos ? raw.size() : nl;
+            size_t from = start;
+            // "\r\n" is an ordinary line end; any other \r restarts the line.
+            size_t last = end;
+            for (size_t i = end; i > start; --i) {
+                if (raw[i - 1] == '\r' && i != end) { last = i; break; }
+            }
+            if (last != end) from = last;
+            std::string line = raw.substr(from, end - from);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            out += line;
+            if (nl != std::string::npos) out += '\n';
+            start = end + 1;
+        }
+    } else {
+        out = raw;
+    }
+    if (tail_lines > 0) {
+        size_t pos = out.size();
+        if (pos && out[pos - 1] == '\n') --pos;
+        long long n = 0;
+        while (pos > 0) {
+            const size_t nl = out.rfind('\n', pos - 1);
+            if (nl == std::string::npos) { pos = 0; break; }
+            if (++n >= tail_lines) { pos = nl + 1; break; }
+            pos = nl;
+        }
+        if (pos > 0) {
+            dropped = static_cast<long long>(std::count(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(pos), '\n'));
+            out = out.substr(pos);
+        }
+    }
+    return out;
+}
+
+static ToolResult job_result(const Value& v, const std::string& lead = {}, const Value& opts = Value()) {
     std::string text = lead.empty() ? "" : lead + "\n";
     text += "Job " + v.get_string("id") + (v.get_string("name").empty() ? "" : " (" + v.get_string("name") + ")") + ": " +
             v.get_string("state") + (v.contains("exit_code") ? " with exit code " + std::to_string(v.get_int("exit_code")) : "") +
             ". Output bytes " + std::to_string(v.get_int("offset")) + "-" + std::to_string(v.get_int("next_offset")) + " of " +
             std::to_string(v.get_int("output_size")) + " (pass offset=" + std::to_string(v.get_int("next_offset")) +
             " to continue).\n";
-    const std::string out = v.get_string("output");
+    long long dropped = 0;
+    const std::string out = shape_job_output(v.get_string("output"), opts.get_bool("strip_cr", true),
+                                             opts.get_int("tail_lines", 0), dropped);
+    if (dropped > 0) text += "(" + std::to_string(dropped) + " earlier lines left out: tail_lines)\n";
     text += out.empty() ? "(no new output)" : out;
     Value s = v;
+    s.set("output", out);
+    // Always there, so a client can read it without parsing the text: null while running.
+    s.set("running", v.get_string("state") == "running");
+    if (!v.contains("exit_code")) s.set("exit_code", Value());
+    if (!lead.empty()) s.set("note", lead);
     return result_with(text, s);
 }
 
@@ -1010,15 +1063,17 @@ static ToolResult tool_job(const Value& a, CallContext& ctx) {
         if (first_wait > 0) {
             Value w = obj({{"action", "wait"}, {"id", id}, {"timeout_s", first_wait}, {"max_chars", max_chars}});
             if (a.contains("until_pattern")) w.set("until_pattern", a["until_pattern"]);
+            for (const char* k : {"strip_cr", "tail_lines"})
+                if (a.contains(k)) w.set(k, a[k]);
             return tool_job(w, ctx);
         }
         Sleep(800);
-        return job_result(job_snapshot(id, 0, max_chars, &ctx), "Started job " + id + ".");
+        return job_result(job_snapshot(id, 0, max_chars, &ctx), "Started job " + id + ".", a);
     }
     const std::string id = a.get_string("id");
     if (action == "status" || action == "output") {
         if (id.empty()) throw ToolError("id is required");
-        return job_result(job_snapshot(id, a.contains("offset") ? a.get_int("offset") : -1, max_chars, &ctx));
+        return job_result(job_snapshot(id, a.contains("offset") ? a.get_int("offset") : -1, max_chars, &ctx), {}, a);
     }
     if (action == "wait") {
         if (id.empty()) throw ToolError("id is required");
@@ -1049,7 +1104,9 @@ static ToolResult tool_job(const Value& a, CallContext& ctx) {
         std::string lead = why == "MATCHED" ? "The output matched the pattern." :
                            why == "TIMEOUT" ? "Still running after " + std::to_string(static_cast<long long>(t)) + " s." :
                            why == "LOST" ? "The job's process is gone without an exit code (macOS restarted?)." : "The job finished.";
-        return job_result(job_snapshot(id, -1, max_chars, &ctx), lead);
+        ToolResult res = job_result(job_snapshot(id, -1, max_chars, &ctx), lead, a);
+        res.structured.set("reason", why == "MATCHED" ? "matched" : why == "TIMEOUT" ? "timeout" : why == "LOST" ? "lost" : "exited");
+        return res;
     }
     if (action == "stop") {
         if (id.empty()) throw ToolError("id is required");
@@ -1070,7 +1127,7 @@ static ToolResult tool_job(const Value& a, CallContext& ctx) {
         GuestOptions o;
         o.ctx = &ctx;
         guest_ok(script, o);
-        return job_result(job_snapshot(id, -1, std::min<long long>(max_chars, 4000), &ctx), "Signal sent.");
+        return job_result(job_snapshot(id, -1, std::min<long long>(max_chars, 4000), &ctx), "Signal sent.", a);
     }
     if (action == "list") {
         const std::string script =
@@ -1409,7 +1466,30 @@ static ToolResult tool_file_ops(const Value& a, CallContext& ctx) {
     for (char c : mode) if (c < '0' || c > '7') throw ToolError("mode must be octal, like 755");
     auto need_dest = [&] { if (d.empty()) throw ToolError("destination is required for " + action); };
     std::string s = "p=" + p + "\n";
-    if (action == "stat") {
+    if (action == "download") {
+        // A URL straight into macOS (curl there), atomically, optionally checked against a sha256.
+        const std::string url = a.get_string("url");
+        if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) throw ToolError("url (http:// or https://) is required");
+        std::string sha;
+        for (char c : a.get_string("sha256")) sha += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!sha.empty() && (sha.size() != 64 || sha.find_first_not_of("0123456789abcdef") != std::string::npos))
+            throw ToolError("sha256 must be 64 hex digits");
+        std::string headers;
+        const Value& h = a["headers"];
+        for (size_t i = 0; h.is_object() && i < h.keys().size(); ++i) headers += " -H " + q(h.keys()[i] + ": " + h.value_at(i).as_string());
+        const std::string raw = a.get_string("path");
+        if (!raw.empty() && (raw.back() == '/' || raw.back() == '\\')) s += "mkdir -p \"$p\" || exit 1\n";
+        s += "[ -d \"$p\" ] && p=\"${p%/}/$(basename \"$(printf %s " + q(url) + " | sed 's/[?#].*//')\")\"\n"
+             "[ -e \"$p\" ] && [ " + std::string(overwrite ? "1" : "0") + " = 0 ] && { echo \"$p exists (overwrite=false)\" >&2; exit 1; }\n"
+             "mkdir -p \"$(dirname \"$p\")\" || exit 1\n"
+             "t=\"$p.wsm-part.$$\"\n"
+             "curl -fL --retry 2 --connect-timeout 20 -sS" + headers + " -o \"$t\" " + q(url) + " || { rm -f \"$t\"; exit 1; }\n"
+             "h=$(shasum -a 256 \"$t\" | cut -c1-64)\n"
+             "[ -z " + q(sha) + " ] || [ \"$h\" = " + q(sha) + " ] || { rm -f \"$t\"; echo \"sha256 mismatch: got $h, expected " + sha + "\" >&2; exit 1; }\n" +
+             (mode.empty() ? std::string() : "chmod " + mode + " \"$t\"\n") +
+             "mv -f \"$t\" \"$p\" || exit 1\n"
+             "echo \"saved $p\"; echo \"size: $(stat -f %z \"$p\") bytes\"; echo \"sha256: $h\"";
+    } else if (action == "stat") {
         s += "[ -e \"$p\" ] || [ -L \"$p\" ] || { echo \"No such file: $p\" >&2; exit 2; }\n"
              "stat -f 'path: %N%ntype: %HT%nsize: %z bytes%nmode: %Sp (%Mp%Lp)%nowner: %Su:%Sg%nmodified: %Sm%ncreated: %SB%ninode: %i' \"$p\"\n"
              "[ -L \"$p\" ] && echo \"target: $(readlink \"$p\")\"; echo \"kind: $(file -b \"$p\" 2>/dev/null)\"\n"
@@ -1462,8 +1542,9 @@ static ToolResult tool_file_ops(const Value& a, CallContext& ctx) {
     }
     GuestOptions o;
     o.ctx = &ctx;
-    o.timeout_s = std::clamp<double>(a.get_number("timeout_s", 600), 5, 6 * 3600);
+    o.timeout_s = std::clamp<double>(a.get_number("timeout_s", action == "download" ? 3600 : 600), 5, 24 * 3600);
     o.killable = true;
+    o.progress = action == "download";
     const ProcResult r = guest(s, o);
     if (r.exit_code != 0 || r.timed_out) {
         std::string msg = trim(r.err);
@@ -1662,7 +1743,10 @@ void register_core_tools(Server& s) {
            "simulator recordings. Jobs keep running when this call returns and survive disconnects; output goes to a log. "
            "Actions: start (command, cwd, env, shell, sudo, name; wait_s/until_pattern to wait right away), status/output "
            "(new output from offset; without offset, the tail), wait (until it exits, until_pattern (extended regex) "
-           "matches new output, or timeout_s), stop (signal, default TERM then KILL), list, remove (id, or 'finished').",
+           "matches new output, or timeout_s), stop (signal, default TERM then KILL), list, remove (id, or 'finished'). "
+           "Results always carry running and exit_code (null while running); wait adds reason (exited, matched, "
+           "timeout, lost). Lines redrawn with \\r keep only their last state (strip_cr=false for the raw bytes); "
+           "tail_lines trims to the last N lines.",
            Schema()
                .str("action", "What to do", true, {"start", "status", "output", "wait", "stop", "list", "remove"})
                .str("id", "Job id (from start or list)")
@@ -1676,6 +1760,8 @@ void register_core_tools(Server& s) {
                .str("until_pattern", "wait/start: stop waiting when the output matches this extended regex")
                .number("timeout_s", "wait: seconds (default 300)")
                .integer("offset", "output/wait: byte offset in the job's output to read from")
+               .boolean("strip_cr", "output/wait: keep only the last redraw of lines rewritten with \\r, e.g. progress bars (default true)")
+               .integer("tail_lines", "output/wait: return only the last N lines")
                .integer("max_chars", "Output returned (default 20000)")
                .str("signal", "stop: TERM (default), INT, KILL, HUP, QUIT, USR1, USR2")
                .boolean("force", "stop: KILL if it is still running 5 s after the signal (default true)"),
@@ -1769,10 +1855,17 @@ void register_core_tools(Server& s) {
            "File management in macOS. Actions: stat, exists, mkdir, delete (recursive for folders), move, copy "
            "(folders and app bundles too), chmod, symlink (destination -> path), touch, realpath, size, hash "
            "(algorithm sha256|sha1|md5), unquarantine (clear quarantine attributes, e.g. on downloaded apps), extract "
-           "(zip/tar/xip into destination), compress (path into destination .zip or .tar.gz).",
+           "(zip/tar/xip into destination), compress (path into destination .zip or .tar.gz), download (url into "
+           "path, fetched by macOS itself; a folder path keeps the URL's file name; sha256 checks it, headers adds "
+           "request headers, mode sets permissions; the file appears only when complete and verified). To send a "
+           "file from another machine, PUT it to wsm remote: curl -T FILE -H 'Authorization: Bearer TOKEN' "
+           "'https://HOST:17430/api/files?path=~/dir/name&sha256=...' (answers path, size, sha256).",
            Schema()
                .str("action", "What to do", true, {"stat", "exists", "mkdir", "delete", "move", "copy", "chmod", "symlink", "touch",
-                                                    "realpath", "size", "hash", "unquarantine", "extract", "compress"})
+                                                    "realpath", "size", "hash", "unquarantine", "extract", "compress", "download"})
+               .str("url", "download: http(s) URL")
+               .str("sha256", "download: expected SHA-256 (hex); a mismatch deletes the file")
+               .string_map("headers", "download: extra request headers, e.g. {\"Authorization\": \"Bearer ...\"}")
                .str("path", "The file or folder", true)
                .str("destination", "move/copy/symlink/extract/compress: the target")
                .boolean("recursive", "delete/chmod: include folder contents")

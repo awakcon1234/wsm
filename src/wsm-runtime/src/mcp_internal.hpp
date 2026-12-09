@@ -91,6 +91,14 @@ ToolResult run_job_tool(const Value& args, CallContext& ctx);
 // A guest helper: killtree PID SIGNAL
 extern const char* kShellKillTree;
 
+// ---- iOS Simulator UI (mcp_simui.cpp) ----
+// The helper's shell command: args {action, device, ...}; prints {"text", "data"} as JSON.
+std::string simulator_ui_command(const Value& args);
+// Runs it; its JSON result, or a ToolError with its message.
+Value simulator_ui(const Value& args, CallContext* ctx, double timeout_s);
+// A simulator screenshot as a tool result (the screenshot tool with target=simulator).
+ToolResult simulator_screenshot(const Value& a, CallContext& ctx);
+
 // ---- QEMU (host side: needs no macOS permissions) ----
 // One QMP command on the runtime's monitor socket, retried briefly while another client has it.
 bool qmp_execute(const std::string& cmd, std::string& response, std::string& error);

@@ -67,7 +67,7 @@ gives every option.
 | --- | --- |
 | `runtime` | `status`, `start`, `stop`, `restart`, `sleep`, `log`, `setup_plan`, `setup` (installs macOS), `setup_progress`, `resources` (CPUs and memory), `keep_awake` |
 | `system_info` | macOS and Xcode versions, CPU, memory, disk, simulator runtimes, signing identities, developer tools |
-| `packages` | Homebrew: `ensure` (installs Homebrew), `install`, `uninstall`, `upgrade`, `list`, `search`, `info`, `run` |
+| `packages` | Homebrew: `ensure` (installs Homebrew), `install`, `uninstall`, `upgrade`, `list`, `search`, `info`, `run`. Current Homebrew won't install on an Intel (x86_64) Mac; there, use release binaries (`file_ops` `download`), `pip3 install --user` or `npm` |
 | `daemon_api` | Direct access to the WSM service's HTTP API: anything the WSM window can do |
 
 ### Commands
@@ -92,6 +92,10 @@ gives every option.
 - Output goes to a log in macOS and can be read incrementally by byte offset.
 - `wait` can stop as soon as the output matches a regular expression, such as `Server started`.
 - Jobs survive client disconnects.
+- Results always include `running`, plus `exit_code` (null while the job runs); `wait` adds
+  `reason` (`exited`, `matched`, `timeout`, `lost`).
+- Lines redrawn with a carriage return (progress bars, download counters) come back as their last state only;
+  `strip_cr=false` returns the raw bytes. `tail_lines` keeps only the last N lines.
 - People can watch them: **Agent jobs** in the WSM window and the **Jobs** tab of
   [wsm remote](REMOTE.md) list every job (running, finished, lost) with its command, directory,
   times and exit code, and stream its output as it is written. From there a job can also be
@@ -106,7 +110,7 @@ gives every option.
 | `file_edit` | Exact-text replacement; nothing is written unless every edit matches |
 | `file_list` | Lists a folder, optionally recursive, with name, type and size filters |
 | `file_search` | grep through files, skipping build and dependency folders |
-| `file_ops` | `stat`, `exists`, `mkdir`, `delete`, `move`, `copy`, `chmod`, `symlink`, `touch`, `realpath`, `size`, `hash`, `unquarantine`, `extract`, `compress` |
+| `file_ops` | `stat`, `exists`, `mkdir`, `delete`, `move`, `copy`, `chmod`, `symlink`, `touch`, `realpath`, `size`, `hash`, `unquarantine`, `extract`, `compress`, `download` (a URL into macOS, checked against `sha256`) |
 | `transfer` | Copies files or folders between Windows and macOS over SSH |
 | `path` | Translates `C:\x` to and from `~/Windows/C/x` |
 
@@ -114,6 +118,18 @@ macOS reaches Windows drives at `~/Windows/<drive letter>/` over WebDAV, so tool
 Windows paths such as `C:\proj`. Builds are much faster on the macOS disk: `transfer` a project
 in first. Folders go as tar, which keeps permissions and symlinks, and `transfer` can skip
 patterns such as `.git` or `node_modules`.
+
+An agent on another machine, which can't use `transfer`, can upload through
+[wsm remote](REMOTE.md) with its access token. The upload is written atomically, and the reply
+gives the path, size and SHA-256. With `sha256=` set, a mismatched upload is deleted:
+
+```sh
+curl -T app.zip -H "Authorization: Bearer $TOKEN" \
+  "https://10.0.1.2:17430/api/files?path=~/uploads/app.zip&sha256=<hex>"
+# {"ok":true,"path":"/Users/wsm/uploads/app.zip","size":1234,"sha256":"..."}
+```
+
+Add `--cacert` with the remote's CA certificate, or `-k`. `mode=755` sets permissions.
 
 ### Screen, input and apps
 
@@ -140,7 +156,7 @@ patterns such as `.git` or `node_modules`.
 | Tool | What it does |
 | --- | --- |
 | `xcode` | `build`, `test`, `build_for_testing`, `test_without_building`, `clean`, `analyze`, `archive`, `export_archive`, `list`, `settings`, `destinations`, `resolve_packages`, `sdks`, `version`, `setup`, `custom` |
-| `simulator` | Everything `simctl` does: list, create, boot, install, launch (with console capture), terminate, URLs, screenshots and video, location, push notifications, privacy, appearance, status bar, logs, app containers, media, certificates, pasteboard, raw `simctl` |
+| `simulator` | Everything `simctl` does: list, create, boot, install, launch (with console capture), terminate, URLs, screenshots and video, location, push notifications, privacy, appearance, status bar, logs, app containers, media, certificates, pasteboard, raw `simctl`. Also in-app UI: `tap`, `long_press`, `swipe`, `type`, `key`, `button`, `ui_tree`, `tap_element`, `wait_for`, `screen_info` |
 | `device` | Physical devices: passes a USB iPhone or iPad from Windows into macOS (`usb_list`, `usb_attach`, `usb_detach`), then `devicectl` (`list`, `info`, `apps`, `install`, `uninstall`, `launch`) |
 | `signing` | `identities`, `import_p12`, `import_certificate`, `install_wwdr` (Apple intermediate certificates), `install_profile`, `list_profiles`, `remove_profile`, `codesign`, `verify`, `entitlements`, `notarize` |
 
@@ -151,6 +167,30 @@ patterns such as `.git` or `node_modules`.
 - `background=true` runs the build as a job.
 - `setup` selects an installed Xcode, accepts its licence, runs its first-launch tasks and can
   download platforms such as iOS.
+
+**`simulator` UI details**
+- Taps, swipes and typing go straight to the simulated device. They need no Simulator window
+  and no focus, so nothing on the macOS desktop can get in the way.
+- Coordinates are device points. `screenshot` with `target=simulator` returns an image the size
+  of the screen in points (for example 402x874 for an iPhone 17), so x and y read off it can be
+  passed as they are. `units=pixels` takes native pixels.
+- `ui_tree` lists the app's accessibility elements with type, label, value, identifier and frame.
+  `tap_element` and `wait_for` find elements by `label` (case-insensitive substring, or `exact`),
+  `id` or `type`. A Flutter app exposes its `Semantics` labels this way.
+- `type` with `label`, `id` or `type` (such as `type=TextField`, `index=1`) taps that field first.
+  `clear=true` empties the field first, and `submit=true` presses return afterwards. Text goes in
+  as key presses on the simulator's keyboard layout. Characters the layout lacks, such as
+  Vietnamese on a US layout, go through the device pasteboard, and the tool answers iOS's "Allow
+  Paste" prompt itself.
+- `alert` shows the iOS alert or sheet covering the app, with its text and buttons. `value=accept`
+  or `value=dismiss` taps the likely button (Allow, OK, Don't Allow, Cancel...), and `label` taps a
+  named one. `ui_tree`, and the errors from `tap_element` and `wait_for`, warn when an alert is
+  covering the app.
+- `logs` with `bundle_id` filters on the app's subsystem and its real process name. That name is
+  read from the installed app: a Flutter app's process is `Runner`.
+- `screenshot_after=true` returns a screenshot with the result, which saves a round trip.
+- These actions use [AXe](https://github.com/cameroncooke/AXe) (GPL-3.0). WSM downloads it to
+  `~/.wsm-mcp/tools/axe` the first time it is needed, rather than shipping it.
 
 **`signing` details**
 - `codesign` over SSH can't show macOS's keychain prompt. The tool therefore unlocks the login
@@ -169,7 +209,8 @@ patterns such as `.git` or `node_modules`.
    - `xcode` (`test`, `workspace=~/src/MyApp/MyApp.xcworkspace`, `scheme=MyApp`, `simulator=iPhone 16`).
 5. Run and look:
    - `simulator` (`boot`, `device=iPhone 16`), then `install` and `launch`.
-   - `screenshot` (`target=simulator`), or `screenshot` plus `mouse` on the Simulator window.
+   - `screenshot` (`target=simulator`), then `simulator` (`tap_element`, `label=Sign in`) or
+     (`tap`, `x`, `y`) and `wait_for` (`label=Welcome`).
 6. Ship:
    - `xcode` (`archive`), then `export_archive`.
    - `transfer` (`download`) of the `.ipa` to Windows.
@@ -187,4 +228,8 @@ patterns such as `.git` or `node_modules`.
 - **Security:** the server can do anything the WSM user can do, in macOS with root through
   `sudo`, and on Windows with `host_shell`. Only connect agents you trust, and use `--only` or
   `--disable` to narrow what they get.
+- **Keychain in shells:** SSH sessions don't unlock the login keychain, so tools that keep secrets
+  there fail in `shell` and `job` (for example `gh auth login` reports a locked keychain). Use
+  their file-based storage instead, such as `gh auth login --insecure-storage`, or run
+  `security unlock-keychain` first. The `signing` and `xcode` tools unlock it themselves.
 - **Keyboard layout:** typing as keys assumes a US layout in macOS. Other characters are pasted.

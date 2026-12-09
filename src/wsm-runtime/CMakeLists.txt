@@ -34,6 +34,7 @@ add_executable(wsm
     src/mcp_server.cpp
     src/mcp_tools_gui.cpp
     src/mcp_tools_dev.cpp
+    src/mcp_simui.cpp
     src/mcp_image.cpp
     src/remote_server.cpp
     src/remote_tls.cpp

@@ -50,6 +50,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <cctype>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1355,14 +1356,17 @@ void files_download(Request& r) {
     DeleteFileA(tmp.c_str());
 }
 
-void files_upload(Request& r) {
-    const std::string dir = r.param("dir").empty() ? "~/Downloads" : r.param("dir");
-    const std::string name = r.param("name");
-    if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
-        respond_error(r.s, 400, "Bad file name"); return;
+// Streams the request body into a file in macOS (via a temporary file here, then one ssh
+// cat), atomically: a .part file renamed when complete. Answers {ok, path, size, sha256}.
+// expect_sha256: refuse (and delete) the upload when the content doesn't match.
+void receive_into_guest(Request& r, const std::string& target, const std::string& expect_sha256, const std::string& mode) {
+    if (lower(r.header("transfer-encoding")).find("chunked") != std::string::npos) {
+        respond_error(r.s, 411, "Send a Content-Length (curl -T file or --data-binary @file)"); return;
     }
-    std::string gd;
-    try { gd = gpath(dir); } catch (const std::exception& e) { respond_error(r.s, 400, e.what()); return; }
+    if (lower(r.header("expect")) == "100-continue") {
+        static const char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        send_all(r.s, kContinue, sizeof(kContinue) - 1);
+    }
     const std::string tmp = temp_file("up");
     {
         std::ofstream f(tmp, std::ios::binary);
@@ -1378,13 +1382,61 @@ void files_upload(Request& r) {
             left -= static_cast<size_t>(k);
         }
     }
+    std::string sha;
+    for (char c : expect_sha256) sha += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (!sha.empty() && (sha.size() != 64 || sha.find_first_not_of("0123456789abcdef") != std::string::npos)) {
+        DeleteFileA(tmp.c_str()); respond_error(r.s, 400, "sha256 must be 64 hex digits"); return;
+    }
+    if (!mode.empty() && (mode.size() > 4 || mode.find_first_not_of("01234567") != std::string::npos)) {
+        DeleteFileA(tmp.c_str()); respond_error(r.s, 400, "mode must be octal, e.g. 755"); return;
+    }
+    const std::string script =
+        "f=" + target + "\n"
+        "[ -d \"$f\" ] && { echo 'That path is a folder' >&2; exit 4; }\n"
+        "mkdir -p \"$(dirname \"$f\")\" || exit 1\n"
+        "p=\"$f.wsm-part.$$\"\n"
+        "cat > \"$p\" || { rm -f \"$p\"; exit 1; }\n"
+        "h=$(shasum -a 256 \"$p\" | cut -c1-64)\n"
+        "[ -z " + q(sha) + " ] || [ \"$h\" = " + q(sha) + " ] || { rm -f \"$p\"; echo \"sha256 mismatch: got $h\" >&2; exit 5; }\n" +
+        (mode.empty() ? std::string() : "chmod " + mode + " \"$p\"\n") +
+        "mv -f \"$p\" \"$f\" || { rm -f \"$p\"; exit 1; }\n"
+        "printf '%s\\n%s\\n%s\\n' \"$h\" \"$(stat -f %z \"$f\")\" \"$(cd \"$(dirname \"$f\")\" && pwd -P)/$(basename \"$f\")\"";
     HANDLE h = CreateFileA(tmp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     GuestOptions o; o.stdin_file = h; o.timeout_s = 3600;
-    const ProcResult p = guest("mkdir -p " + gd + " && cat > " + gd + "/" + q(name), o);
+    const ProcResult p = guest(script, o);
     CloseHandle(h);
     DeleteFileA(tmp.c_str());
-    if (p.exit_code != 0) { respond_error(r.s, 502, trim(p.err).empty() ? "Upload failed" : trim(p.err)); return; }
-    respond_json(r.s, obj({{"ok", true}}));
+    if (p.exit_code != 0) {
+        respond_error(r.s, p.exit_code == 5 ? 422 : p.exit_code == 4 ? 409 : 502, trim(p.err).empty() ? "Upload failed" : trim(p.err));
+        return;
+    }
+    std::istringstream lines(p.out);
+    std::string got, size, where;
+    std::getline(lines, got); std::getline(lines, size); std::getline(lines, where);
+    respond_json(r.s, obj({{"ok", true}, {"path", where}, {"size", static_cast<double>(std::strtoull(size.c_str(), nullptr, 10))},
+                           {"sha256", got}}));
+}
+
+// The page's upload: dir + name.
+void files_upload(Request& r) {
+    const std::string dir = r.param("dir").empty() ? "~/Downloads" : r.param("dir");
+    const std::string name = r.param("name");
+    if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
+        respond_error(r.s, 400, "Bad file name"); return;
+    }
+    std::string gd;
+    try { gd = gpath(dir); } catch (const std::exception& e) { respond_error(r.s, 400, e.what()); return; }
+    receive_into_guest(r, gd + "/" + q(name), r.param("sha256"), r.param("mode"));
+}
+
+// For agents and scripts: PUT /api/files?path=~/dir/file[&sha256=...][&mode=755] with the raw
+// bytes as the body (curl -T file -H "Authorization: Bearer TOKEN" "https://host:17430/api/files?path=...").
+void files_put(Request& r) {
+    const std::string path = r.param("path");
+    if (path.empty() || path.back() == '/' || path.back() == '\\') { respond_error(r.s, 400, "path (the file to write) is required"); return; }
+    std::string gp;
+    try { gp = gpath(path); } catch (const std::exception& e) { respond_error(r.s, 400, e.what()); return; }
+    receive_into_guest(r, gp, r.param("sha256"), r.param("mode"));
 }
 
 void files_action(Request& r, const std::string& action) {
@@ -1660,6 +1712,7 @@ void handle(Conn* s, const std::string& peer) {
         } else if (p == "/api/files" && r.method == "GET") files_list(r);
         else if (p == "/api/files/download" && r.method == "GET") files_download(r);
         else if (p == "/api/files/upload" && r.method == "POST") files_upload(r);
+        else if ((p == "/api/files" || p == "/api/files/upload") && r.method == "PUT") files_put(r);
         else if (p == "/api/files/mkdir" && r.method == "POST") files_action(r, "mkdir");
         else if (p == "/api/files/trash" && r.method == "POST") files_action(r, "trash");
         else if (p == "/api/files/open" && r.method == "POST") files_action(r, "open");

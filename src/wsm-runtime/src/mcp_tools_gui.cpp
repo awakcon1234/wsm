@@ -241,24 +241,53 @@ void click_points(double x, double y, double w, double h, double screen_points_w
 // tools
 // =====================================================================================
 
+// The device's screen, scaled to device points by default so that x/y read off the image go
+// straight to simulator action=tap/swipe (units=pixels keeps the native resolution).
+ToolResult simulator_screenshot(const Value& a, CallContext& ctx) {
+    ensure_runtime(&ctx);
+    note_activity();
+    const std::string dev = a.get_string("device", "booted");
+    GuestOptions o;
+    o.ctx = &ctx;
+    o.timeout_s = 90;
+    const std::string out = guest_ok("j=$(" + simulator_ui_command(obj({{"action", "info"}, {"device", dev}})) + ") || exit 1\n"
+                                     "printf '%s\\n' \"$j\"\n"
+                                     "u=$(printf %s \"$j\" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)[\"data\"][\"udid\"])')\n"
+                                     "f=$(mktemp -t wsmsim).png\n"
+                                     "xcrun simctl io \"$u\" screenshot --type=png \"$f\" >/dev/null || exit 1\n"
+                                     "base64 < \"$f\"; rm -f \"$f\"", o);
+    const auto nl = out.find('\n');
+    Value info;
+    if (nl == std::string::npos || !Value::parse(out.substr(0, nl), info)) throw ToolError("The simulator screenshot failed: " + clip(out, 500));
+    const Value& d = info["data"];
+    std::string bytes, err;
+    image::base64_decode(out.substr(nl + 1), bytes);
+    image::Image img;
+    if (!image::decode(bytes, img, err)) throw ToolError("The simulator screenshot couldn't be read: " + err);
+    const int pw = static_cast<int>(d["points"].size() == 2 ? d["points"].items()[0].as_number() : 0);
+    const int ph = static_cast<int>(d["points"].size() == 2 ? d["points"].items()[1].as_number() : 0);
+    Value opts = a;
+    const bool points = a.get_string("units", "points") != "pixels" && pw > 0 && ph > 0;
+    if (points && a["max_width"].is_null() && a["max_height"].is_null()) {
+        opts.set("max_width", pw);
+        opts.set("max_height", ph);
+    }
+    std::string what = "Simulator " + d.get_string("name") + " (" + d.get_string("udid") + ") screenshot";
+    if (pw > 0) {
+        what = what + "; the screen is " + std::to_string(pw) + "x" + std::to_string(ph) + " points";
+        if (points && opts.get_int("max_width") == pw) what += ", so image x/y are points for simulator action=tap";
+        else what += " (image coordinates x " + std::to_string(pw) + "/image width = points)";
+    }
+    return deliver(img, opts, what, obj({{"target", "simulator"}, {"device", d.get_string("udid")}, {"name", d.get_string("name")},
+                                         {"width", img.width}, {"height", img.height}, {"points_width", pw}, {"points_height", ph},
+                                         {"scale", d["scale"]}}));
+}
+
 static ToolResult tool_screenshot(const Value& a, CallContext& ctx) {
     ensure_runtime(&ctx);
     note_activity();
     const std::string target = a.get_string("target", "screen");
-    if (target == "simulator") {
-        const std::string dev = a.get_string("device", "booted");
-        GuestOptions o;
-        o.ctx = &ctx;
-        o.timeout_s = 60;
-        const std::string b64 = guest_ok("f=$(mktemp -t wsmsim).png; xcrun simctl io " + q(dev) +
-                                         " screenshot --type=png \"$f\" >/dev/null || exit 1; base64 < \"$f\"; rm -f \"$f\"", o);
-        std::string bytes, err;
-        image::base64_decode(b64, bytes);
-        image::Image img;
-        if (!image::decode(bytes, img, err)) throw ToolError("The simulator screenshot couldn't be read: " + err);
-        return deliver(img, a, "Simulator " + dev + " screenshot", obj({{"target", "simulator"}, {"device", dev},
-                                                                      {"width", img.width}, {"height", img.height}}));
-    }
+    if (target == "simulator") return simulator_screenshot(a, ctx);
     const image::Image full = capture_screen();
     int rx = 0, ry = 0, rw = full.width, rh = full.height;
     std::string what = "Screen";
@@ -938,12 +967,15 @@ void register_gui_tools(Server& s) {
            "Capture the macOS screen (from the VM's display, so it works everywhere: login window, setup screens, "
            "any app), a window (window_id from window list) or an app's front window (app = name or bundle id), a "
            "region, or an iOS Simulator device's screen (target=simulator). Scaled to max_width/max_height (default "
-           "1280). After a screen/window screenshot, mouse coordinates refer to this image's pixels by default.",
+           "1280). After a screen/window screenshot, mouse coordinates refer to this image's pixels by default. "
+           "target=simulator returns the device screen in points (e.g. 402x874), the coordinates simulator "
+           "action=tap/swipe take; units=pixels keeps the native resolution.",
            Schema()
                .str("target", "screen (default), window, app or simulator", false, {"screen", "window", "app", "simulator"})
                .integer("window_id", "target=window: the window id")
                .str("app", "target=app: app name or bundle id")
                .str("device", "target=simulator: device UDID or name (default: booted)")
+               .str("units", "target=simulator: points (default: image sized to the screen in points) or pixels", false, {"points", "pixels"})
                .object("region", "Crop to {x, y, width, height} in screen pixels (relative to the window for window/app)",
                        obj({{"x", obj({{"type", "number"}})}, {"y", obj({{"type", "number"}})},
                             {"width", obj({{"type", "number"}})}, {"height", obj({{"type", "number"}})}}))

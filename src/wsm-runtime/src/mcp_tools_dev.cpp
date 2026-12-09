@@ -261,6 +261,28 @@ static ToolResult tool_simulator(const Value& a, CallContext& ctx) {
     if (!bundle.empty()) check_identifier(bundle, "bundle id");
     auto need_bundle = [&] { if (bundle.empty()) throw ToolError("bundle_id is required"); };
 
+    // In-app UI through AXe: device points, no Simulator window needed.
+    if (action == "tap" || action == "tap_element" || action == "long_press" || action == "swipe" || action == "type" ||
+        action == "key" || action == "button" || action == "ui_tree" || action == "wait_for" || action == "screen_info" ||
+        action == "alert") {
+        Value args = a;
+        args.set("action", action == "screen_info" ? std::string("info") : action);
+        const double wait = action == "wait_for" ? std::clamp<double>(a.get_number("timeout_s", 20), 1, 600) : 0;
+        if (action == "wait_for") args.set("timeout_s", wait);
+        // The first use downloads AXe (a few MB).
+        const Value r = simulator_ui(args, &ctx, 240 + wait);
+        const bool acted = action != "ui_tree" && action != "wait_for" && action != "screen_info" &&
+                           !(action == "alert" && a.get_string("value", "list") == "list" && a.get_string("label").empty());
+        if (!(acted ? a.get_bool("screenshot_after") : false)) return result_with(r.get_string("text"), r["data"]);
+        Sleep(static_cast<DWORD>(std::clamp<long long>(a.get_int("settle_ms", 500), 0, 10000)));
+        Value shot = obj({{"device", a.get_string("device", "booted")}});
+        ToolResult img = simulator_screenshot(shot, ctx);
+        Value content = arr({obj({{"type", "text"}, {"text", r.get_string("text")}})});
+        for (const auto& c : img.content.items()) content.push(c);
+        img.content = content;
+        return img;
+    }
+
     if (action == "list") {
         GuestOptions o;
         o.ctx = &ctx;
@@ -384,12 +406,29 @@ static ToolResult tool_simulator(const Value& a, CallContext& ctx) {
                           "--batteryState charged --batteryLevel 100", ctx, 60);
     }
     if (action == "logs") {
+        // A bundle id matches its subsystem and its executable's process name, read from the
+        // installed app (a Flutter app's process is "Runner", not the bundle id's last part).
         std::string pred = a.get_string("predicate");
-        if (pred.empty() && !bundle.empty()) pred = "subsystem == \"" + bundle + "\" OR process == \"" + a.get_string("process", bundle.substr(bundle.rfind('.') + 1)) + "\"";
-        else if (pred.empty() && !a.get_string("process").empty()) pred = "process == \"" + a.get_string("process") + "\"";
-        return run_script("xcrun simctl spawn " + dev + " log show --style compact --last " + q(a.get_string("last", "5m")) +
-                          (pred.empty() ? "" : " --predicate " + q(pred)) + " | tail -n " +
-                          std::to_string(std::clamp<long long>(a.get_int("max_lines", 300), 1, 20000)), ctx, 300, true, 60000);
+        const std::string process = a.get_string("process");
+        if (!process.empty()) check_identifier(process, "process");
+        std::string script;
+        if (pred.empty() && !bundle.empty()) {
+            script = "exe=" + (process.empty() ? "$(plutil -extract CFBundleExecutable raw \"$(xcrun simctl get_app_container " + dev +
+                                                     " " + q(bundle) + " app 2>/dev/null)/Info.plist\" 2>/dev/null)"
+                                               : q(process)) + "\n"
+                     "[ -n \"$exe\" ] || exe=" + q(bundle.substr(bundle.rfind('.') + 1)) + "\n"
+                     "pred=\"subsystem == \\\"" + bundle + "\\\" OR process == \\\"$exe\\\"\"\n"
+                     "echo \"(filter: $pred)\" >&2\n";
+        } else {
+            if (pred.empty() && !process.empty()) pred = "process == \"" + process + "\"";
+            script = "pred=" + q(pred) + "\n";
+        }
+        // `log` inside the simulator can't look up the macOS user: a harmless warning.
+        script += "set -- --style compact --last " + q(a.get_string("last", "5m")) + "\n"
+                  "[ -n \"$pred\" ] && set -- \"$@\" --predicate \"$pred\"\n"
+                  "xcrun simctl spawn " + dev + " log show \"$@\" 2> >(grep -v 'getpwuid_r did not find' >&2) | tail -n " +
+                  std::to_string(std::clamp<long long>(a.get_int("max_lines", 300), 1, 20000));
+        return run_script(script, ctx, 300, true, 60000);
     }
     if (action == "container") {
         need_bundle();
@@ -777,7 +816,12 @@ static ToolResult tool_packages(const Value& a, CallContext& ctx) {
     if (action == "ensure") {
         return run_script(env +
                           "if command -v brew >/dev/null; then echo \"Homebrew is installed: $(brew --version | head -n 1)\"; exit 0; fi\n"
-                          "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\" || exit 1\n"
+                          "if ! /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"; then\n"
+                          "  [ \"$(uname -m)\" = x86_64 ] && echo 'This macOS runs on an Intel (x86_64) CPU, which current Homebrew no "
+                          "longer installs on. Get tools another way: a release binary or .pkg (file_ops action=download, then "
+                          "app action=install), pip3 install --user, npm, or a language toolchain installer.' >&2\n"
+                          "  exit 1\n"
+                          "fi\n"
                           "for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x $b ] && { grep -q 'brew shellenv' ~/.zprofile 2>/dev/null || "
                           "echo \"eval \\\"\\$($b shellenv)\\\"\" >> ~/.zprofile; eval \"$($b shellenv)\"; break; }; done\n"
                           "brew --version", ctx, timeout);
@@ -866,13 +910,26 @@ void register_dev_tools(Server& s) {
            "longitude, or clear), push (payload JSON), privacy (operation grant|revoke|reset, service like photos, "
            "camera, location, contacts, microphone, all), appearance (value light|dark), content_size, status_bar "
            "(value = time, or clear), logs (bundle_id/process/predicate, last), container (app|data|groups), apps, "
-           "add_media (paths), add_root_cert, pasteboard_set/get, simctl (raw args). Tap and type in a simulator with "
-           "screenshot + mouse/keyboard on the Simulator window; UI tests run with the xcode tool (action=test).",
+           "add_media (paths), add_root_cert, pasteboard_set/get, simctl (raw args). "
+           "In-app UI, sent straight to the device (no Simulator window or focus needed; coordinates are device points, "
+           "which is what screenshot target=simulator returns): tap (x, y; or label/text/id/type to tap an element; "
+           "count=2 double-taps), long_press (duration_s), swipe (x, y, to_x, to_y, or direction up|down|left|right "
+           "the finger moves, distance), type (text; label/id/type first taps that field; clear empties it first; submit presses return; "
+           "non-ASCII goes through the pasteboard), key (return, delete, tab, escape, space or a HID usage), button "
+           "(value home|lock|side-button|siri|apple-pay), ui_tree (the accessibility tree: type, label, value, id, "
+           "frame; label/text/id/type filter it), tap_element (label/text/id/type, index for the nth match; "
+           "matching is case-insensitive substring unless exact), wait_for (an element to appear, or gone=true to "
+           "disappear; timeout_s), alert (the iOS alert or sheet showing: value list (default), accept or dismiss, or "
+           "label = the button to tap; tapping the prompt also works with tap_element), screen_info (points and scale). screenshot_after returns a screenshot after an "
+           "action. These use AXe (GPL-3.0), downloaded to ~/.wsm-mcp/tools/axe on first use. Flutter apps expose "
+           "their Semantics labels here. UI tests run with the xcode tool (action=test).",
            Schema()
                .str("action", "What to do", true, {"list", "runtimes", "device_types", "create", "delete", "boot", "shutdown", "erase", "install",
                                                     "uninstall", "launch", "terminate", "open_url", "screenshot", "record_start", "record_stop",
                                                     "location", "push", "privacy", "appearance", "content_size", "status_bar", "logs",
-                                                    "container", "apps", "add_media", "add_root_cert", "pasteboard_set", "pasteboard_get", "simctl"})
+                                                    "container", "apps", "add_media", "add_root_cert", "pasteboard_set", "pasteboard_get", "simctl",
+                                                    "tap", "tap_element", "long_press", "swipe", "type", "key", "button", "ui_tree",
+                                                    "wait_for", "screen_info", "alert"})
                .str("device", "UDID, name or 'booted' (default)")
                .str("bundle_id", "App bundle id")
                .str("app_path", "install: path of the .app")
@@ -893,17 +950,40 @@ void register_dev_tools(Server& s) {
                .number("longitude", "location")
                .boolean("clear", "location/status_bar: clear the override")
                .object("payload", "push: APNs payload JSON")
-               .str("text", "push: alert text (without payload); pasteboard_set: text")
+               .str("text", "type: text to type; wait_for/tap_element: same as label; push: alert text; pasteboard_set: text")
                .str("operation", "privacy: grant, revoke or reset")
                .str("service", "privacy: service name")
-               .str("value", "appearance/content_size/status_bar value")
+               .str("value", "appearance/content_size/status_bar value; button: home, lock, side-button, siri, apple-pay; "
+                    "alert: list, accept or dismiss")
                .str("container", "container: app, data or groups")
                .str("process", "logs: process name")
                .str("predicate", "logs: NSPredicate filter")
                .str("last", "logs: time span, e.g. 5m, 1h")
                .integer("max_lines", "logs: lines (default 300)")
-               .boolean("all", "list: include unavailable devices")
-               .number("timeout_s", "boot/simctl: seconds"),
+               .boolean("all", "list: include unavailable devices; ui_tree: include unlabeled elements")
+               .number("timeout_s", "boot/simctl/wait_for: seconds")
+               .number("x", "tap/long_press/swipe: X in device points")
+               .number("y", "tap/long_press/swipe: Y in device points")
+               .number("to_x", "swipe: end X")
+               .number("to_y", "swipe: end Y")
+               .str("units", "tap/swipe: points (default) or pixels (native screenshot pixels)", false, {"points", "pixels"})
+               .str("direction", "swipe: up, down, left or right (finger movement)", false, {"up", "down", "left", "right"})
+               .number("distance", "swipe with direction: points (default 40% of the screen)")
+               .number("duration_s", "swipe/long_press: seconds")
+               .integer("count", "tap: taps (2 = double tap); key: presses")
+               .str("label", "tap/tap_element/type/ui_tree/wait_for: element label, title or value contains this")
+               .str("id", "tap/tap_element/type/ui_tree/wait_for: accessibility identifier (exact)")
+               .str("type", "tap_element/ui_tree/wait_for: element type, e.g. Button, TextField, StaticText")
+               .boolean("exact", "label/text match exactly")
+               .integer("index", "tap_element/type: which match (default 0)")
+               .boolean("submit", "type: press return afterwards")
+               .boolean("clear", "type: select all and delete first")
+               .str("key", "key: return, delete, tab, escape, space or a HID usage number")
+               .boolean("gone", "wait_for: wait until it disappears")
+               .number("interval_s", "wait_for: seconds between checks (default 0.5)")
+               .integer("max_elements", "ui_tree: lines (default 200)")
+               .boolean("screenshot_after", "tap/swipe/type/key/button: return a screenshot afterwards")
+               .integer("settle_ms", "Wait before that screenshot (default 500)"),
            annotations(false, true, false, false), tool_simulator});
 
     s.add({"device", "Physical Apple devices",
