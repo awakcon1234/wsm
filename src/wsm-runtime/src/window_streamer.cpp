@@ -125,7 +125,12 @@ while (true) {
         out("C " + ObjC.unwrap(t.dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0)));
     }
   }
-  var l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+  // A Copy function: the array is ours to release. Without the release every pass leaked the
+  // whole window list (~3 MB a minute at 20 passes a second; 400 MB after a couple of hours).
+  var wl = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0));
+  var l = ObjC.deepUnwrap(wl) || [];
+  if (wl && !wl.isNil()) wl.release;
+  wl = null;
   var r = [], setup = false;
   for (var i = l.length - 1; i >= 0; i--) {   // back to front
     var w = l[i], L = w.kCGWindowLayer, o = w.kCGWindowOwnerName || "";
