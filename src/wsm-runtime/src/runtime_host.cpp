@@ -2,6 +2,7 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
+#include "wsm/frame_shm.hpp"
 #include "wsm/process_identity.hpp"
 #include "wsm/vm_health.hpp"
 #include "wsm/ssh_port.hpp"
@@ -222,6 +223,12 @@ void RuntimeHost::apply_profile() {
     if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json") &&
         all.find("REIMS_VGPU_WINDOW = \"0\"") == std::string::npos)
         reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=0");
+    // The screen's frames in shared memory for WSM's readers (frame_shm.hpp), in place of QEMU's VNC
+    // server; a QEMU without it ignores the variable. --env adds to the VM's variables and touches
+    // nothing else: the extra args, a user's among them, stay as they are.
+    const std::string frame_shm = wsm::frame_shm::base_name(vm_);
+    if (all.find(std::string(wsm::frame_shm::kEnvName) + " = \"" + frame_shm + "\"") == std::string::npos)
+        reims("set " + vm_ + " --env " + wsm::frame_shm::kEnvName + "=" + frame_shm);
     // WSM's QEMU options, checked against vm.toml itself (setup replaces the extra args, so a
     // marker file could claim options that are gone): frames pushed by QEMU's VNC server, zero
     // writes stored as nothing (so the image can shrink), and two QMP sockets of WSM's own,

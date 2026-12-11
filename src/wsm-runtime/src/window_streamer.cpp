@@ -10,6 +10,7 @@
 #include "wsm/window_focus.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/host_probe.hpp"
+#include "wsm/frame_shm.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -724,6 +725,7 @@ void WindowStreamer::start() {
     menubar_thread_ = std::thread(&WindowStreamer::menubar_loop, this);
     dump_thread_ = std::thread(&WindowStreamer::dump_loop, this);
     vnc_thread_ = std::thread(&WindowStreamer::vnc_loop, this);
+    shm_thread_ = std::thread(&WindowStreamer::shm_loop, this);
     input_thread_ = std::thread(&WindowStreamer::input_loop, this);
     setup_thread_ = std::thread(&WindowStreamer::setup_assistant_loop, this);
 }
@@ -735,6 +737,7 @@ void WindowStreamer::stop() {
     if (vnc_sock_ != static_cast<uintptr_t>(INVALID_SOCKET)) closesocket(static_cast<SOCKET>(vnc_sock_));
     if (sh_proc_) TerminateProcess(static_cast<HANDLE>(sh_proc_), 0);
     if (vnc_thread_.joinable()) vnc_thread_.join();
+    if (shm_thread_.joinable()) shm_thread_.join();
     if (watch_thread_.joinable()) watch_thread_.join();
     if (capture_thread_.joinable()) capture_thread_.join();
     if (menubar_thread_.joinable()) menubar_thread_.join();
@@ -1323,7 +1326,8 @@ void WindowStreamer::vnc_loop() {
     while (running_.load()) {
         // Off (macOS on its own screen): no reader here, so QEMU encodes the screen only for
         // the remote viewers.
-        if (!watching_.load() || !desktop_windows_.load()) { vnc_live_.store(false); Sleep(500); continue; }
+        // Or frames come from QEMU's shared memory (shm_loop).
+        if (!watching_.load() || !desktop_windows_.load() || shm_live_.load()) { vnc_live_.store(false); Sleep(500); continue; }
         // The streamer also launches SSH children with handle inheritance enabled. Keep the
         // VNC connection private to wsmd so a child cannot retain it after this loop closes it.
         SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
@@ -1380,7 +1384,7 @@ void WindowStreamer::vnc_loop() {
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rto), sizeof(rto));
         while (ok && running_.load()) {
             uint8_t type = 0;
-            if (!watching_.load() || !desktop_windows_.load()) break;
+            if (!watching_.load() || !desktop_windows_.load() || shm_live_.load()) break;
             if (!sock_read(s, &type, 1)) {
                 if (WSAGetLastError() == WSAETIMEDOUT && watching_.load()) continue;  // nothing changed
                 break;
@@ -1408,6 +1412,7 @@ void WindowStreamer::vnc_loop() {
                         // produced thousands of syscalls and mixed old/new rows.
                         {
                             std::lock_guard<std::mutex> lk(fb_mu_);
+                            if (shm_live_.load()) { ok = false; break; }   // fb_ is shm_loop's now
                             if (rx + rw <= fb_w_ && ry + rh <= fb_h_)
                                 for (int y = 0; y < rh; ++y)
                                     std::memcpy(&fb_[(static_cast<size_t>(ry + y) * fb_w_ + rx) * 4], row.data() + y * stride, stride);
@@ -1417,6 +1422,7 @@ void WindowStreamer::vnc_loop() {
                     } else if (enc == -223) {                  // DesktopSize: the screen was resized
                         w = rw; h = rh;
                         std::lock_guard<std::mutex> lk(fb_mu_);
+                        if (shm_live_.load()) { ok = false; break; }
                         fb_w_ = w; fb_h_ = h;
                         fb_.assign(static_cast<size_t>(w) * h * 4, 0);
                         dx0 = 0; dy0 = 0; dx1 = w; dy1 = h;
@@ -1448,6 +1454,56 @@ void WindowStreamer::vnc_loop() {
         closesocket(s);
         for (int i = 0; i < 10 && running_.load(); ++i) Sleep(100);
     }
+}
+
+// Frames from QEMU's shared memory (frame_shm.hpp), where WSM's QEMU makes it: what changed of each
+// frame lands in fb_ as VNC's updates do, copied once from QEMU's mapping instead of out of a socket
+// QEMU's main loop fed. VNC's connection closes meanwhile (vnc_loop), and opens again when there is
+// no mapping (a QEMU without it, a VM not restarted since WSM asked for it) or its writer is gone.
+// WSM_FRAME_SHM=0 keeps VNC.
+void WindowStreamer::shm_loop() {
+    static const bool off = [] {
+        char v[4]{};
+        return GetEnvironmentVariableA("WSM_FRAME_SHM", v, sizeof(v)) > 0 && v[0] == '0';
+    }();
+    if (off) return;
+    wsm::frame_shm::Reader reader(wsm::frame_shm::base_name("wsm-default"));
+    std::vector<wsm::frame_shm::Rect> changed;
+    auto pause = [&](int tenths) { for (int i = 0; i < tenths && running_.load(); ++i) Sleep(100); };
+    auto drop = [&] {
+        reader.close();
+        if (shm_live_.exchange(false)) { cap_kick_.store(true); cap_cv_.notify_one(); }
+    };
+    while (running_.load()) {
+        if (!watching_.load() || !desktop_windows_.load()) { drop(); pause(5); continue; }
+        if (!reader.is_open() && !reader.open()) { drop(); pause(30); continue; }
+        if (!reader.alive()) { drop(); pause(20); continue; }
+        reader.want();
+        reader.wait(100);
+        int w = 0, h = 0;
+        wsm::frame_shm::Take t;
+        {
+            std::lock_guard<std::mutex> lk(fb_mu_);
+            t = reader.take(fb_, w, h, changed);
+            if (t == wsm::frame_shm::Take::Frame) {
+                shm_live_.store(true);
+                fb_w_ = w; fb_h_ = h;
+                for (const auto& r : changed) {
+                    dirty_x0_ = std::min(dirty_x0_, r.x); dirty_y0_ = std::min(dirty_y0_, r.y);
+                    dirty_x1_ = std::max(dirty_x1_, r.x + r.w); dirty_y1_ = std::max(dirty_y1_, r.y + r.h);
+                }
+            }
+        }
+        if (t == wsm::frame_shm::Take::Frame) {
+            cap_kick_.store(true);
+            cap_cv_.notify_one();
+        } else if (t == wsm::frame_shm::Take::NoFrame && shm_live_.exchange(false)) {
+            // QEMU has no frame for us (one larger than the mapping): VNC's again.
+            cap_kick_.store(true);
+            cap_cv_.notify_one();
+        }
+    }
+    drop();
 }
 
 void WindowStreamer::capture_loop() {
@@ -1514,7 +1570,7 @@ void WindowStreamer::capture_loop() {
             char v[4]{};
             return GetEnvironmentVariableA("WSM_STREAM_SCREENDUMPS", v, sizeof(v)) > 0 && v[0] == '1';
         }();
-        const bool vnc = vnc_live_.load() && !(typing && dumps_after_input);
+        const bool vnc = (vnc_live_.load() || shm_live_.load()) && !(typing && dumps_after_input);
         int bpp = 4;                                  // VNC: B,G,R,X   screendump: R,G,B
 
         // The frame to crop from: QEMU's VNC framebuffer (only what changed), or a screendump.

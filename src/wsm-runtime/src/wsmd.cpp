@@ -1766,7 +1766,7 @@ int main() {
                                  ",\"setup_needs_attention\":" + (streamer.setup_needs_attention() ? "true" : "false") +
                                  ",\"windows\":" + std::to_string(streamer.window_count()) +
                                  ",\"frames\":" + std::to_string(streamer.frames_presented()) +
-                                 ",\"transport\":\"" + (streamer.vnc_live() ? "vnc" : "screendump") + "\"}");
+                                 ",\"transport\":\"" + (streamer.shm_live() ? "shm" : streamer.vnc_live() ? "vnc" : "screendump") + "\"}");
         } else if (method == "GET" && path == "/api/stream/latency") {
             resp = http_response(200, "OK", streamer.latency_json());
         } else if (method == "POST" && path == "/api/stream/key") {

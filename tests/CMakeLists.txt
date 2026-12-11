@@ -70,3 +70,7 @@ add_test(NAME wsm_remote_tls_tests COMMAND wsm_remote_tls_tests)
 add_executable(wsm_mcp_jobs_tests wsm_mcp_jobs_tests.cpp)
 target_include_directories(wsm_mcp_jobs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_mcp_jobs_tests COMMAND wsm_mcp_jobs_tests)
+
+add_executable(wsm_frame_shm_tests wsm_frame_shm_tests.cpp ../src/wsm-runtime/src/frame_shm.cpp)
+target_include_directories(wsm_frame_shm_tests PRIVATE ../src/wsm-runtime/include)
+add_test(NAME wsm_frame_shm_tests COMMAND wsm_frame_shm_tests)

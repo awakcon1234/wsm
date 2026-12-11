@@ -92,6 +92,8 @@ public:
     // QEMU's VNC server for the runtime's screen (localhost only): -vnc 127.0.0.1:15
     static constexpr uint16_t kVncPort = 5915;
     bool vnc_live() const noexcept { return vnc_live_.load(); }
+    // Frames come from QEMU's shared memory (frame_shm.hpp), VNC's connection closed meanwhile.
+    bool shm_live() const noexcept { return shm_live_.load(); }
 
 private:
     // Window levels below the Dock's (20) are app windows: normal (0), floating panels (3),
@@ -154,6 +156,7 @@ private:
     // itself: its window and the app windows are shown instead of hidden, so the user can answer.
     std::atomic<bool> setup_unhandled_{false};
     void vnc_loop();
+    void shm_loop();
     void input_loop();
     void apply_window_list(const std::string& line);
     void sync_host_window(GuestWin& g);
@@ -295,6 +298,9 @@ private:
     int fb_w_ = 0, fb_h_ = 0;
     int dirty_x0_ = 0x7fffffff, dirty_y0_ = 0x7fffffff, dirty_x1_ = 0, dirty_y1_ = 0;
     std::thread vnc_thread_;
+    // Set under fb_mu_ with the first frame shm_loop takes into fb_: VNC writes fb_ no more.
+    std::atomic<bool> shm_live_{false};
+    std::thread shm_thread_;
 
     std::mutex cap_mu_;
     std::condition_variable cap_cv_;

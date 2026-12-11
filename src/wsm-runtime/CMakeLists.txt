@@ -5,6 +5,7 @@ add_library(wsm-appman STATIC
     src/provisioner.cpp
     src/runtime_host.cpp
     src/window_streamer.cpp
+    src/frame_shm.cpp
     src/setup_assistant.cpp
     src/runtime_storage.cpp
     src/app_installer.cpp

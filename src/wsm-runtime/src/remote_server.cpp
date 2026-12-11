@@ -29,6 +29,7 @@
 
 #include "mcp_internal.hpp"
 #include "wsm/daemon_client.hpp"
+#include "wsm/frame_shm.hpp"
 #include "wsm/h264_encoder.hpp"
 #include "wsm/mcp_server.hpp"
 #include "wsm/remote_server.hpp"
@@ -491,7 +492,9 @@ public:
         std::lock_guard<std::mutex> l(life_mu_);
         if (!running_.exchange(true)) {
             if (thread_.joinable()) thread_.join();
+            if (shm_thread_.joinable()) shm_thread_.join();
             thread_ = std::thread(&Display::loop, this);
+            shm_thread_ = std::thread(&Display::shm_loop, this);
         }
     }
 
@@ -511,6 +514,7 @@ public:
         running_.store(false);
         close_socket();
         if (thread_.joinable()) thread_.join();
+        if (shm_thread_.joinable()) shm_thread_.join();
     }
 
     bool live() const { return live_.load(); }
@@ -615,6 +619,7 @@ public:
         return true;
     }
     uint64_t updates() const { return updates_.load(); }   // VNC updates with pixels, ever
+    bool shm_live() const { return shm_live_.load(); }
 
     // ---- input (VNC client messages) ----
     void pointer(int x, int y, int mask) {
@@ -680,6 +685,62 @@ private:
         for (auto& v : viewers_) v->ws->send_text(msg);
     }
 
+    // The screen from QEMU's shared memory (frame_shm.hpp), where WSM's QEMU makes it: what changed
+    // of each frame is copied once from QEMU's mapping into fb_, where VNC's updates came out of a
+    // socket QEMU's main loop fed. The VNC connection stays, for input, and asks for no frames
+    // meanwhile; when the mapping is gone or its writer stopped, it asks for the whole screen again.
+    // WSM_FRAME_SHM=0 keeps VNC.
+    void shm_loop() {
+        static const bool off = [] {
+            char v[4]{};
+            return GetEnvironmentVariableA("WSM_FRAME_SHM", v, sizeof(v)) > 0 && v[0] == '0';
+        }();
+        if (off) return;
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        wsm::frame_shm::Reader reader(wsm::frame_shm::base_name("wsm-default"));
+        std::vector<wsm::frame_shm::Rect> changed;
+        auto pause = [&](int tenths) { for (int i = 0; i < tenths && running_.load(); ++i) Sleep(100); };
+        while (running_.load()) {
+            if (!reader.is_open() && !reader.open()) { shm_off(); pause(30); continue; }
+            if (!reader.alive()) { reader.close(); shm_off(); pause(20); continue; }
+            reader.want();
+            reader.wait(100);
+            const int64_t began_us = now_us();
+            bool no_frame = false;
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                int w = 0, h = 0;
+                const auto t = reader.take(fb_, w, h, changed);
+                if (t == wsm::frame_shm::Take::Frame) {
+                    const bool whole = !shm_live_.exchange(true) || w != w_ || h != h_ || !have_frame_;
+                    w_ = w; h_ = h;
+                    have_frame_ = true;
+                    if (whole) for (auto& v : viewers_) mark_all_locked(*v);
+                    else for (const auto& r : changed) mark_locked(r.x, r.y, r.w, r.h);
+                    stamp_us_ = began_us;
+                    updates_.fetch_add(1);
+                    notify_locked();
+                } else if (t == wsm::frame_shm::Take::NoFrame) {
+                    no_frame = true;   // larger than QEMU's mapping: VNC's
+                }
+            }
+            if (no_frame) shm_off();
+        }
+        reader.close();
+        shm_off();
+    }
+
+    // Frames are VNC's again: the whole screen, asked of the session (if one is open).
+    void shm_off() {
+        if (!shm_live_.exchange(false)) return;
+        int w, h; size(w, h);
+        if (w <= 0 || h <= 0) return;
+        std::string r;
+        r += static_cast<char>(3); r += '\0';
+        put16(r, 0); put16(r, 0); put16(r, static_cast<uint16_t>(w)); put16(r, static_cast<uint16_t>(h));
+        write(r);
+    }
+
     void loop() {
         // The screen's megabytes are taken off QEMU's hands at once, also on a busy PC (the
         // macOS runtime alone can keep every core busy): QEMU's next frame waits for it.
@@ -728,7 +789,8 @@ private:
         for (int32_t e : encodings) put32(enc, static_cast<uint32_t>(e));
         ok = ok && send_all(s, enc.data(), enc.size());
         if (!ok) { close_socket(); return false; }
-        resize(w, h, true);
+        // The screen is shm_loop's: its frame stays as it is.
+        if (!shm_live_.load()) resize(w, h, true);
         ext_keys_.store(false);
         auto request = [&](bool incremental) {
             int cw, ch; size(cw, ch);
@@ -737,7 +799,7 @@ private:
             put16(r, 0); put16(r, 0); put16(r, static_cast<uint16_t>(cw)); put16(r, static_cast<uint16_t>(ch));
             write(r);
         };
-        request(false);
+        if (!shm_live_.load()) request(false);
         status(true);
 
         // Pixel buffers of the updates, kept from one to the next (an animation is megabytes per
@@ -753,12 +815,14 @@ private:
                 if (!recv_all(s, b, 3)) break;
                 const int64_t began_us = now_us();
                 const int rects = be16(b + 1);
+                // An update asked for before shm_loop took over: read, and thrown away.
+                const bool discard = shm_live_.load();
                 // Ask for the next update now, not after this one is read and applied: QEMU sends
                 // a frame only to a client that has asked, at the refresh that finds the change,
                 // and a request arriving after it waited for the one after (measured 46 updates
                 // a second for a 58 fps animation; with the early request, each frame).
                 const bool asked_early = have_frame();
-                if (asked_early) request(true);
+                if (asked_early && !discard) request(true);
                 // The whole update is read first and applied in one go: an encoder copying the
                 // screen meanwhile saw half of it (tearing). In VNC order (CopyRect reads what
                 // the rectangles before it wrote).
@@ -772,7 +836,7 @@ private:
                     const int32_t e = static_cast<int32_t>(be32(b + 8));
                     if (e == 0) {
                         int fw, fh; size(fw, fh);
-                        if (rx + rw > fw || ry + rh > fh) { bad = true; break; }
+                        if (!discard && (rx + rw > fw || ry + rh > fh)) { bad = true; break; }
                         Op op{false, rx, ry, rw, rh, 0, 0, {}};
                         if (!pool.empty()) { op.px = std::move(pool.back()); pool.pop_back(); }
                         op.px.resize(static_cast<size_t>(rw) * rh * 4);
@@ -782,7 +846,7 @@ private:
                         if (!recv_all(s, b, 4)) { bad = true; break; }
                         ops.push_back(Op{true, rx, ry, rw, rh, be16(b), be16(b + 2), {}});
                     } else if (e == -223) {
-                        resize(rw, rh);
+                        if (!discard) resize(rw, rh);
                         ops.clear();
                         changed.clear();
                         resized_here = true;
@@ -795,6 +859,7 @@ private:
                 if (bad) break;
                 {
                     std::lock_guard<std::mutex> l(mu_);
+                    if (shm_live_.load()) ops.clear();   // fb_ is shm_loop's (set under mu_)
                     for (auto& op : ops) {
                         if (op.x + op.w > w_ || op.y + op.h > h_) { bad = true; break; }
                         const size_t row_bytes = static_cast<size_t>(op.w) * 4;
@@ -825,7 +890,7 @@ private:
                 }
                 // A new size (or the session's first answer, which is only the size) needs a full
                 // update; after that, only what changes (asked for above).
-                if (resized_here || !asked_early) request(!resized_here && have_frame());
+                if (!discard && !shm_live_.load() && (resized_here || !asked_early)) request(!resized_here && have_frame());
             } else if (type == 1) {   // colour map (not used with true colour)
                 if (!recv_all(s, b, 5)) break;
                 std::vector<uint8_t> skip(static_cast<size_t>(be16(b + 3)) * 6);
@@ -864,6 +929,8 @@ private:
     std::mutex life_mu_;
     std::thread thread_;
     std::atomic<bool> running_{false}, live_{false}, ext_keys_{false};
+    std::atomic<bool> shm_live_{false};   // set under mu_ with shm_loop's first frame in fb_
+    std::thread shm_thread_;
     std::mutex wmu_;
     SOCKET sock_ = INVALID_SOCKET;
 };
