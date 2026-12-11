@@ -40,6 +40,7 @@ RuntimeHost::RuntimeHost(std::string root, std::string vm) : root_(std::move(roo
 int RuntimeHost::reims(const std::string& args, std::string* out) const {
     SetEnvironmentVariableA("XDG_DATA_HOME", (root_ + "\\runtime").c_str());
     SetEnvironmentVariableA("XDG_CACHE_HOME", (root_ + "\\cache").c_str());
+    SetEnvironmentVariableA("REIMS_CTL_QMP_IN_VM_DIR", "1");   // QMP at <vm>\qmp.sock (terminal.hpp)
     std::string cmd = "\"" + reims_ctl_ + "\" " + args;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
@@ -225,10 +226,10 @@ void RuntimeHost::apply_profile() {
     // marker file could claim options that are gone): frames pushed by QEMU's VNC server, zero
     // writes stored as nothing (so the image can shrink), and two QMP sockets of WSM's own,
     // held open for input and frame capture (QEMU serves one client per QMP socket).
-    std::string d = vm_dir_;
     // non-adaptive=on: WSM's VNC clients take raw pixels, so QEMU skips the per-area update
     // statistics it keeps for lossy encodings (a walk of the whole screen at every refresh). Not a
     // reason to rewrite the arguments by itself: that would drop arguments a user added.
+    std::string d = vm_dir_;
     for (auto& c : d) if (c == '\\') c = '/';
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos ||
         all.find("l2-cache-size=32M") == std::string::npos) {

@@ -239,6 +239,7 @@ int Provisioner::reims(const std::string& args, std::string* out) const {
     std::string env_data = root_ + "\\runtime", env_cache = root_ + "\\cache";
     SetEnvironmentVariableA("XDG_DATA_HOME", env_data.c_str());
     SetEnvironmentVariableA("XDG_CACHE_HOME", env_cache.c_str());
+    SetEnvironmentVariableA("REIMS_CTL_QMP_IN_VM_DIR", "1");   // QMP at <vm>\qmp.sock (terminal.hpp)
     std::vector<char> buf(cmd.begin(), cmd.end()); buf.push_back(0);
     BOOL started = wsm::runtime::create_owned_process_a(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, root_.c_str(), &si, &pi);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);

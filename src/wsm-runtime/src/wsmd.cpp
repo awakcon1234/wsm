@@ -393,6 +393,7 @@ struct ProvisionState {
 
         SetEnvironmentVariableA("XDG_DATA_HOME", (wsm::core::resolve_wsm_root() + "\\runtime").c_str());
         SetEnvironmentVariableA("XDG_CACHE_HOME", (wsm::core::resolve_wsm_root() + "\\cache").c_str());
+        SetEnvironmentVariableA("REIMS_CTL_QMP_IN_VM_DIR", "1");   // QMP at <vm>\qmp.sock (terminal.hpp)
 
         STARTUPINFOA si{};
         si.cb = sizeof(si);

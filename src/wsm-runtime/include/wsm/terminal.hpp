@@ -185,6 +185,9 @@ inline std::vector<std::pair<std::string, std::string>> reims_ctl_environment(co
     std::vector<std::pair<std::string, std::string>> env = {
         {"XDG_DATA_HOME", root + "\\runtime"},
         {"XDG_CACHE_HOME", root + "\\cache"},
+        // WSM opens each VM's QMP at <vm>\qmp.sock: reims-ctl since 2026-12-06 puts it under %TEMP%
+        // on Windows unless this asks for the VM's directory (WSM's reims-vgpu, e473e5f4d).
+        {"REIMS_CTL_QMP_IN_VM_DIR", "1"},
     };
     if (isolated_registry) env.push_back({"REIMS_CTL_CONFIG_DIR", root + "\\runtime\\config\\reims-ctl"});
     return env;

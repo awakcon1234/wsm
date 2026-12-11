@@ -106,10 +106,12 @@ int main() {
 
     // reims-ctl sees the same VMs as wsmd.
     const auto iso = term::reims_ctl_environment("D:\\W", true);
-    CHECK(iso.size() == 3 && iso[0].first == "XDG_DATA_HOME" && iso[0].second == "D:\\W\\runtime");
-    CHECK(iso[1].second == "D:\\W\\cache" && iso[2].first == "REIMS_CTL_CONFIG_DIR" &&
-          iso[2].second == "D:\\W\\runtime\\config\\reims-ctl");
-    CHECK(term::reims_ctl_environment("D:\\W", false).size() == 2);
+    CHECK(iso.size() == 4 && iso[0].first == "XDG_DATA_HOME" && iso[0].second == "D:\\W\\runtime");
+    CHECK(iso[1].second == "D:\\W\\cache" && iso[3].first == "REIMS_CTL_CONFIG_DIR" &&
+          iso[3].second == "D:\\W\\runtime\\config\\reims-ctl");
+    // WSM finds each VM's QMP socket in the VM's directory (reims-ctl's default moved it to %TEMP%).
+    CHECK(iso[2].first == "REIMS_CTL_QMP_IN_VM_DIR" && iso[2].second == "1");
+    CHECK(term::reims_ctl_environment("D:\\W", false).size() == 3);
 
     // SSH sessions: connections owned by wsmd's own children don't count.
     const uint32_t wsmd = 100;
