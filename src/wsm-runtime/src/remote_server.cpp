@@ -9,12 +9,14 @@
 // The display: one VNC connection of our own (shared, beside WSM's), opened while a viewer is
 // connected. Each VNC update is applied to our copy of the screen as a whole, so a viewer never
 // gets half of one (tearing); the next update is asked for as soon as one begins to arrive, so
-// QEMU sends every frame the Mac shows (60 a second). Each viewer has its own encoder thread:
+// QEMU sends every frame the Mac shows (its display's refresh rate: 60-120 Hz). Each viewer has
+// its own encoder thread:
 //   - H.264 (when the browser can decode it): the GPU's encoder, tuned like game streaming
 //     (h264_encoder.cpp); a frame as soon as something changed, at most the viewer's frame rate,
 //     plus two refinement frames once the picture settles. Only the changed part of the screen
 //     is converted, straight into the encoder's picture. Bitrate adapts to a slow connection.
-//     Above 60 fps (a stress test: the Mac's display is 60 Hz) frames repeat while it moves.
+//     The rate follows the Mac's display (Displays > Refresh Rate, read with ioreg) unless the
+//     viewer picks one; above the display's rate (a stress test) frames repeat while it moves.
 //   - Stats once a second: updates captured, frames sent, and where a frame's time goes.
 //   - Otherwise the changed 64x64 tiles as JPEG (or PNG), merged into rectangles.
 // A slow viewer simply gets fewer frames (changes accumulate while its socket is busy).
@@ -466,7 +468,7 @@ struct Viewer {
     bool wake = false;
     // settings
     std::atomic<int> quality{70};
-    std::atomic<int> fps{60};
+    std::atomic<int> fps{0};              // 0 = the Mac display's refresh rate (stream_fps)
     std::atomic<int> scale{100};      // 100, 75 or 50 (whole tiles stay whole pixels)
     std::atomic<bool> lossless{false};
     std::atomic<bool> view_only{false};
@@ -886,13 +888,20 @@ public:
     std::string last() { std::lock_guard<std::mutex> l(text_mu_); return text_; }
     void remember(const std::string& t) { std::lock_guard<std::mutex> l(text_mu_); text_ = t; }
     std::function<void(const std::string&)> on_change;
+    std::function<void(int)> on_rate;        // the Mac display's refresh rate, Hz, when it changes
 
 private:
     void start_locked() {
         const std::string script =
-            "export LANG=en_US.UTF-8; p=; while :; do "
+            "export LANG=en_US.UTF-8; p=; q=; i=0; while :; do "
             "c=$(pbpaste 2>/dev/null | head -c 1048576 | base64); "
-            "if [ \"$c\" != \"$p\" ]; then echo \"C $c\" || exit; p=$c; fi; sleep 1; done";
+            "if [ \"$c\" != \"$p\" ]; then echo \"C $c\" || exit; p=$c; fi; "
+            // The display's refresh rate (pixel clock / pixels per frame), every 3 s: ioreg costs ~25 ms.
+            "if [ $((i % 3)) -eq 0 ]; then "
+            "r=$(ioreg -r -c IOFramebuffer -d 1 -w0 2>/dev/null | awk -F' = ' "
+            "'/\"IOFBCurrentPixelClock\"/{c=$2+0} /\"IOFBCurrentPixelCount\"/{n=$2+0} c>0&&n>0{printf \"%d\\n\",c/n+0.5; exit}'); "
+            "if [ -n \"$r\" ] && [ \"$r\" != \"$q\" ]; then echo \"R $r\" || exit; q=$r; fi; fi; "
+            "i=$((i+1)); sleep 1; done";
         std::wstring cmd;
         try { cmd = guest_ssh_command({"-T"}, script); } catch (...) { return; }
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -934,6 +943,11 @@ private:
                     std::string line = buf.substr(0, nl);
                     buf.erase(0, nl + 1);
                     if (!line.empty() && line.back() == '\r') line.pop_back();
+                    if (line.rfind("R ", 0) == 0) {
+                        const int hz = std::atoi(line.c_str() + 2);
+                        if (hz >= 1 && hz <= 240 && on_rate) on_rate(hz);
+                        continue;
+                    }
                     if (line.rfind("C ", 0) != 0 && line != "C") continue;
                     std::string text;
                     if (line.size() > 2) image::base64_decode(line.substr(2), text);
@@ -968,6 +982,29 @@ std::set<std::shared_ptr<Viewer>> g_all_viewers;
 void broadcast(const std::string& msg) {
     std::lock_guard<std::mutex> l(g_viewers_mu);
     for (auto& v : g_all_viewers) v->ws->send_text(msg);
+}
+
+// The Mac display's refresh rate (0 = not known yet), from the clipboard watcher's session.
+std::atomic<int> g_guest_hz{0};
+
+// The frame rate a viewer streams at: what it asked for, or with 0 ("match macOS") the Mac
+// display's refresh rate (60 until it's known).
+int stream_fps(const Viewer& v) {
+    const int f = v.fps.load();
+    const int hz = g_guest_hz.load();
+    return std::clamp(f > 0 ? f : hz > 0 ? hz : 60, 1, 120);
+}
+
+void set_guest_hz(int hz) {
+    if (g_guest_hz.exchange(hz) == hz) return;
+    std::lock_guard<std::mutex> l(g_viewers_mu);
+    const std::string msg = obj({{"t", "rate"}, {"hz", hz}}).dump();
+    for (auto& v : g_all_viewers) {
+        v->ws->send_text(msg);
+        std::lock_guard<std::mutex> vl(v->mu);
+        v->wake = true;
+        v->cv.notify_all();
+    }
 }
 
 std::string vm_state() {
@@ -1016,7 +1053,7 @@ void jpeg_loop(const std::shared_ptr<Viewer>& v) {
         }
         // At most fps frames a second, counted from each frame's start (from its end, the time
         // to encode it came on top: 60 asked for gave 37).
-        const int64_t interval = 1000000 / std::clamp(v->fps.load(), 1, 60);
+        const int64_t interval = 1000000 / std::min(stream_fps(*v), 60);
         int64_t start = now_us();
         if (start < next_due) { timer.wait_us(next_due - start); start = now_us(); }
         int fw = 0, fh = 0;
@@ -1071,8 +1108,8 @@ int auto_kbps(int w, int h, int fps) {
 //
 // A frame is encoded when the screen changed, at most `fps` a second on average (a frame that
 // came late lets the next one come early, so a 58 fps animation isn't cut to 30 by a 60 fps
-// limit that waits a whole interval after each frame). Above 60 fps (the stress-test rates: the
-// Mac's display refreshes at 60 Hz) every tick is encoded while the screen moves, changed or not.
+// limit that waits a whole interval after each frame). Faster than the Mac's display refreshes
+// (a stress test) every tick is encoded while the screen moves, changed or not.
 void h264_loop(const std::shared_ptr<Viewer>& v) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);   // short bursts, on time
     H264Encoder enc;
@@ -1088,9 +1125,10 @@ void h264_loop(const std::shared_ptr<Viewer>& v) {
     int64_t grab_us = 0, enc_us = 0, send_us = 0, lat_us = 0;
     v->want_key.store(true);
     while (v->ws->open() && v->codec.load() == 1) {
-        const int fps = std::clamp(v->fps.load(), 1, 120);
+        const int fps = stream_fps(*v);
         const int64_t interval = 1000000 / fps;
-        const bool repeat = fps > 60 && now_ms() - last_change < 250;
+        // Faster than the Mac's display: repeat frames while it moves (the stress test).
+        const bool repeat = fps > std::max(60, g_guest_hz.load()) && now_ms() - last_change < 250;
         {
             std::unique_lock<std::mutex> l(v->mu);
             int64_t wait_ms = refines > 0 ? 40 : 500;
@@ -1223,8 +1261,8 @@ void handle_viewer_message(Viewer& v, const std::string& text) {
             g_display.key(static_cast<uint32_t>(m.get_int("ks")), static_cast<uint32_t>(m.get_int("kc")), m.get_bool("d"));
     } else if (t == "cfg") {
         if (m.contains("quality")) v.quality = static_cast<int>(std::clamp<long long>(m.get_int("quality"), 10, 100));
-        if (m.contains("fps")) {   // up to 120: above 60 is the stress test (h264_loop)
-            const int f = static_cast<int>(std::clamp<long long>(m.get_int("fps"), 1, 120));
+        if (m.contains("fps")) {   // 0 = match the Mac's display; up to 120 (h264_loop)
+            const int f = static_cast<int>(std::clamp<long long>(m.get_int("fps"), 0, 120));
             if (v.fps.exchange(f) != f) { std::lock_guard<std::mutex> l(v.mu); v.wake = true; v.cv.notify_all(); }
         }
         if (m.contains("lossless")) v.lossless = m.get_bool("lossless");
@@ -1271,7 +1309,8 @@ void serve_viewer(Request& r) {
         g_all_viewers.insert(v);
     }
     ++g_viewers;
-    v->ws->send_text(obj({{"t", "hello"}, {"version", wsm::kWsmVersion}, {"vm", vm_state()}, {"display", g_display.live()}}).dump());
+    v->ws->send_text(obj({{"t", "hello"}, {"version", wsm::kWsmVersion}, {"vm", vm_state()}, {"display", g_display.live()},
+                          {"hz", g_guest_hz.load()}}).dump());
     const std::string clip = g_clip.last();
     if (!clip.empty()) v->ws->send_text(obj({{"t", "clip"}, {"text", clip}}).dump());
     g_display.attach(v);
@@ -1822,6 +1861,7 @@ int run(int argc, char** argv) {
     }
 
     g_clip.on_change = [](const std::string& text) { broadcast(obj({{"t", "clip"}, {"text", text}}).dump()); };
+    g_clip.on_rate = set_guest_hz;
     // Frame pacing (Sleep, timed waits) to the millisecond, not Windows' default 15.6 ms tick.
     timeBeginPeriod(1);
     SetConsoleCtrlHandler(on_console, TRUE);

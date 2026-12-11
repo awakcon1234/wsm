@@ -115,13 +115,14 @@ ssh -L 17430:127.0.0.1:17430 you@windows-pc     # then open http://127.0.0.1:174
 - **Files**: browse the Mac's home folder, download, upload (button or drag and drop onto the
   desktop: dropped files go to the Desktop, or to the open folder while Files is showing), new folder, open on the Mac, move to Trash.
 - **Stream**: presets (Low bandwidth, Balanced, High, Max, Lossless), or quality, frame-rate limit
-  (10–60; 90 and 120 are a stress test), scale (100/75/50 %) and lossless. The bar shows frames
+  (**Match macOS**, the default, follows the Mac's Displays > Refresh Rate: 60, 75, 90 or 120 Hz;
+  or a fixed 10–120), scale (100/75/50 %) and lossless. The bar shows frames
   per second (as drawn by your browser) and bandwidth. The panel shows the whole path: frames
   **captured** from the Mac, **sent** by the PC, **received** and **shown** by the browser, the
   delay inside the PC (screen update arriving → frame sent), the encode time, and how often the
-  picture had to be restarted. The Mac's display refreshes at 60 Hz, so 60 is all there is to
-  capture: above it, frames repeat while the picture moves (it tests the encoder, the network and
-  your browser, and costs bandwidth and CPU for nothing else).
+  picture had to be restarted. The Mac shows no more frames than its refresh rate, so that is all
+  there is to capture: a fixed rate above it repeats frames while the picture moves (it tests the
+  encoder, the network and your browser, and costs bandwidth and CPU for nothing else).
 - **Redraw screen** starts the picture again: a new decoder in the browser and a full frame from
   the PC. The page does the same by itself when frames keep arriving but none was shown for a
   second (counted as a stall under **recovery**).

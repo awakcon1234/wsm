@@ -15,11 +15,16 @@ const savePrefs = () => { try { localStorage.setItem("wsm-remote", JSON.stringif
 const PRESETS = {
   low:      { quality: 45, fps: 15, scale: 50,  lossless: false },
   balanced: { quality: 65, fps: 30, scale: 75,  lossless: false },
-  high:     { quality: 80, fps: 60, scale: 100, lossless: false },
-  max:      { quality: 90, fps: 60, scale: 100, lossless: false },
+  high:     { quality: 80, fps: 0,  scale: 100, lossless: false },   // fps 0: the Mac display's rate
+  max:      { quality: 90, fps: 0,  scale: 100, lossless: false },
   lossless: { quality: 90, fps: 30, scale: 100, lossless: true },
 };
+// Saved before "Match macOS" existed: 60 was the High preset's rate, now it follows the Mac.
+if (prefs.stream && !prefs.fpsMatch && prefs.stream.fps === 60) prefs.stream.fps = 0;
+prefs.fpsMatch = true;
 const stream = Object.assign({ codec: "auto", bitrate_kbps: 0 }, PRESETS.high, prefs.stream || {});
+let guestHz = 0;   // the Mac display's refresh rate (0: not known yet)
+const streamFps = () => stream.fps || guestHz || 60;
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -428,7 +433,7 @@ function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj))
 function sendConfig() {
   send({
     t: "cfg", quality: stream.quality, fps: stream.fps, scale: stream.scale, lossless: stream.lossless,
-    codec: renderer.wireCodec(stream.codec, stream.fps), bitrate_kbps: stream.bitrate_kbps,
+    codec: renderer.wireCodec(stream.codec, streamFps()), bitrate_kbps: stream.bitrate_kbps,
   });
 }
 
@@ -438,6 +443,10 @@ function onText(m) {
       setVm(m.vm);
       displayLive = !!m.display;
       renderOverlay();
+      setGuestHz(m.hz || 0);
+      break;
+    case "rate":
+      setGuestHz(m.hz || 0);
       break;
     case "display":
       displayLive = !!m.live;
@@ -454,6 +463,14 @@ function onText(m) {
       renderStatus();
       break;
   }
+}
+
+// The Mac's refresh rate changed (Displays > Refresh Rate): the "Match macOS" option shows it, and
+// the player paces at it when that option is picked.
+function setGuestHz(hz) {
+  guestHz = hz;
+  $("fps-match").textContent = hz ? `Match macOS (${hz} Hz)` : "Match macOS";
+  renderer.wireCodec(stream.codec, streamFps());
 }
 
 function ping() { send({ t: "ping", ts: performance.now() }); }
