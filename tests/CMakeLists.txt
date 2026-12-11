@@ -74,3 +74,8 @@ add_test(NAME wsm_mcp_jobs_tests COMMAND wsm_mcp_jobs_tests)
 add_executable(wsm_frame_shm_tests wsm_frame_shm_tests.cpp ../src/wsm-runtime/src/frame_shm.cpp)
 target_include_directories(wsm_frame_shm_tests PRIVATE ../src/wsm-runtime/include)
 add_test(NAME wsm_frame_shm_tests COMMAND wsm_frame_shm_tests)
+
+add_executable(wsm_gpu_frames_tests wsm_gpu_frames_tests.cpp ../src/wsm-runtime/src/gpu_frames.cpp ../src/wsm-runtime/src/frame_shm.cpp ../src/wsm-runtime/src/h264_encoder.cpp)
+target_include_directories(wsm_gpu_frames_tests PRIVATE ../src/wsm-runtime/include)
+target_link_libraries(wsm_gpu_frames_tests PRIVATE d3d11 dxgi mfplat mfuuid mf ole32 oleaut32 winmm)
+add_test(NAME wsm_gpu_frames_tests COMMAND wsm_gpu_frames_tests)

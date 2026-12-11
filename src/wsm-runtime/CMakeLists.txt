@@ -40,6 +40,7 @@ add_executable(wsm
     src/remote_server.cpp
     src/remote_tls.cpp
     src/h264_encoder.cpp
+    src/gpu_frames.cpp
     src/runtime_password.cpp
 )
 target_link_libraries(wsm PRIVATE
@@ -55,6 +56,8 @@ target_link_libraries(wsm PRIVATE
     mfplat
     mfuuid
     winmm
+    d3d11
+    dxgi
     secur32
     crypt32
     ncrypt

@@ -72,6 +72,43 @@
  * kept it open past the last writer) sets magic to 0, writes the rest, then
  * magic: readers compare writer_pid and writer_start to tell a new writer.
  *
+ * GPU frames (version 2). Where the writer's library copies each frame it
+ * reads into Direct3D 11 textures too (rvg_graphics_device_read_display_
+ * export_at), `gpu.caps` has WSM_FRAME_SHM_GPU_EXPORTS and `gpu.luid` names
+ * the DXGI adapter they must be on. One consumer at a time (WSM's H.264
+ * encoder) gives the writer WSM_FRAME_SHM_GPU_SLOTS such textures and takes
+ * frames from them with no copy through the CPU:
+ *   1. It takes gpu.consumer_pid (0, or a process that ended, to its own with
+ *      a compare-and-swap), and writes active_ms as a reader does while it
+ *      wants GPU frames.
+ *   2. It sets gpu.generation to 0, then takes every slot: each slot's state
+ *      from FREE or READY to READING with a compare-and-swap, waiting while
+ *      the writer has one WRITING (the length of a read).
+ *   3. It makes the textures: DXGI_FORMAT_B8G8R8A8_UNORM, gpu.width x
+ *      gpu.height (the frame's), on the adapter of gpu.luid, D3D11_RESOURCE_
+ *      MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE, no keyed mutex, bind
+ *      flags gpu.bind_flags holding D3D11_BIND_SHADER_RESOURCE |
+ *      D3D11_BIND_RENDER_TARGET; their NT handles go into the writer's process
+ *      (DuplicateHandle), each into its slot's `handle`. Then every slot to
+ *      FREE, and gpu.generation to a new number, last.
+ *   4. The writer, at its next read, imports the textures of a generation it
+ *      has not imported, and closes those handles; gpu.imported says which
+ *      generation it has imported, and gpu.import_status how (0: imported,
+ *      else the library's RvgStatus: the consumer stays on the CPU's frames).
+ *   5. For each read while the consumer is active and the generation is
+ *      imported, the writer takes a slot from FREE, or from READY where it is
+ *      not the newest READY one, to WRITING; the read copies the frame into its
+ *      texture on the GPU, and once that copy has completed the writer writes
+ *      the slot's `frame` (the number the frame has, or will have once
+ *      published) and makes it READY, before the frame's seq. A read that
+ *      copied nothing makes it FREE.
+ *   6. To use frame n on the GPU, the consumer takes the READY slot whose
+ *      frame is n to READING with a compare-and-swap, uses its texture, and
+ *      once its own GPU work with it has completed, gives it back to READY.
+ *      No READY slot of frame n: it takes the frame's pixels as any reader.
+ * The writer never waits for the consumer, and takes no slot that is READING
+ * or holds the newest frame, so of 3 slots one is always there to write.
+ *
  * Fields are little-endian. The 64-bit fields that change (seq,
  * heartbeat_ms, active_ms) are 8-byte aligned and read and written whole,
  * with atomic operations.
@@ -88,7 +125,8 @@
 #include <stdint.h>
 
 #define WSM_FRAME_SHM_MAGIC 0x4D534657u /* "WFSM" */
-#define WSM_FRAME_SHM_VERSION 1u
+/* 1: CPU frames; 2: and GPU frames (`gpu`). */
+#define WSM_FRAME_SHM_VERSION 2u
 
 #define WSM_FRAME_SHM_MAX_WIDTH 4096u
 #define WSM_FRAME_SHM_MAX_HEIGHT 2160u
@@ -137,6 +175,42 @@ typedef struct WsmFrameShmReader {
     uint64_t active_ms; /* the reader's GetTickCount64() when it last looked */
 } WsmFrameShmReader;
 
+/* gpu.caps: the writer exports frames into Direct3D 11 textures. */
+#define WSM_FRAME_SHM_GPU_EXPORTS 1u
+#define WSM_FRAME_SHM_GPU_SLOTS 3u
+/* gpu.slots[].state */
+#define WSM_FRAME_SHM_SLOT_FREE 0u
+#define WSM_FRAME_SHM_SLOT_WRITING 1u
+#define WSM_FRAME_SHM_SLOT_READY 2u
+#define WSM_FRAME_SHM_SLOT_READING 3u
+/* DXGI_FORMAT_B8G8R8A8_UNORM */
+#define WSM_FRAME_SHM_GPU_FORMAT 87u
+
+typedef struct WsmFrameShmGpuSlot {
+    uint32_t state;   /* WSM_FRAME_SHM_SLOT_* */
+    uint32_t reserved;
+    uint64_t frame;   /* the frame READY or READING holds */
+    uint64_t handle;  /* the texture's NT handle, in the writer's process */
+} WsmFrameShmGpuSlot;
+
+typedef struct WsmFrameShmGpu {
+    /* The writer's. */
+    uint8_t luid[8];         /* its GPU's DXGI adapter, where caps says so */
+    uint32_t caps;           /* WSM_FRAME_SHM_GPU_* */
+    uint32_t imported;       /* the generation imported, 0 for none */
+    int32_t import_status;   /* its import's RvgStatus, 0 for success */
+    uint32_t reserved0;
+    /* The consumer's. */
+    uint32_t consumer_pid;   /* 0: none */
+    uint32_t generation;     /* the textures', 0 for none: written last */
+    uint32_t width;
+    uint32_t height;
+    uint32_t format;         /* WSM_FRAME_SHM_GPU_FORMAT */
+    uint32_t bind_flags;     /* the textures' D3D11 bind flags */
+    uint64_t active_ms;      /* its GetTickCount64() while it wants GPU frames */
+    WsmFrameShmGpuSlot slots[WSM_FRAME_SHM_GPU_SLOTS];
+} WsmFrameShmGpu;
+
 typedef struct WsmFrameShmHeader {
     /* Set once by the writer, before magic. */
     uint32_t magic;          /* WSM_FRAME_SHM_MAGIC */
@@ -162,6 +236,7 @@ typedef struct WsmFrameShmHeader {
 
     WsmFrameShmReader readers[WSM_FRAME_SHM_READERS];
     WsmFrameShmFrame frames[WSM_FRAME_SHM_HISTORY];
+    WsmFrameShmGpu gpu;      /* version 2 */
 } WsmFrameShmHeader;
 
 /* The layout both sides rely on. */
@@ -170,8 +245,13 @@ typedef struct WsmFrameShmHeader {
 #define WSM_FRAME_SHM_OFFSET_READERS 128u
 #define WSM_FRAME_SHM_OFFSET_FRAMES 256u
 #define WSM_FRAME_SHM_FRAME_SIZE (16u + 16u * WSM_FRAME_SHM_MAX_RECTS)
-#define WSM_FRAME_SHM_HEADER_SIZE \
+#define WSM_FRAME_SHM_OFFSET_GPU \
     (WSM_FRAME_SHM_OFFSET_FRAMES + \
      WSM_FRAME_SHM_FRAME_SIZE * WSM_FRAME_SHM_HISTORY)
+#define WSM_FRAME_SHM_GPU_SIZE (56u + 24u * WSM_FRAME_SHM_GPU_SLOTS)
+#define WSM_FRAME_SHM_HEADER_SIZE \
+    (WSM_FRAME_SHM_OFFSET_GPU + WSM_FRAME_SHM_GPU_SIZE)
+/* A version 1 writer's header ends before `gpu`. */
+#define WSM_FRAME_SHM_HEADER_SIZE_V1 WSM_FRAME_SHM_OFFSET_GPU
 
 #endif /* WSM_FRAME_SHM_H */

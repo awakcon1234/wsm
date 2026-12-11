@@ -31,12 +31,14 @@
 #include "wsm/daemon_client.hpp"
 #include "wsm/frame_shm.hpp"
 #include "wsm/h264_encoder.hpp"
+#include "wsm/gpu_frames.hpp"
 #include "wsm/mcp_server.hpp"
 #include "wsm/remote_server.hpp"
 #include "wsm/remote_tls.hpp"
 #include "wsm/version.hpp"
 
 #include <objidl.h>
+#include <d3d11.h>
 #include <timeapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -620,6 +622,9 @@ public:
     }
     uint64_t updates() const { return updates_.load(); }   // VNC updates with pixels, ever
     bool shm_live() const { return shm_live_.load(); }
+    // The number QEMU's shared memory gives the frame in fb_ (frame_shm.hpp), 0 where fb_ holds no
+    // frame of it (VNC's). Set under mu_ with fb_: read inside with_frame's fn, it is that frame's.
+    uint64_t shm_frame() const { return shm_frame_.load(); }
 
     // ---- input (VNC client messages) ----
     void pointer(int x, int y, int mask) {
@@ -715,6 +720,7 @@ private:
                     const bool whole = !shm_live_.exchange(true) || w != w_ || h != h_ || !have_frame_;
                     w_ = w; h_ = h;
                     have_frame_ = true;
+                    shm_frame_.store(reader.frame());
                     if (whole) for (auto& v : viewers_) mark_all_locked(*v);
                     else for (const auto& r : changed) mark_locked(r.x, r.y, r.w, r.h);
                     stamp_us_ = began_us;
@@ -733,6 +739,7 @@ private:
     // Frames are VNC's again: the whole screen, asked of the session (if one is open).
     void shm_off() {
         if (!shm_live_.exchange(false)) return;
+        { std::lock_guard<std::mutex> l(mu_); shm_frame_.store(0); }
         int w, h; size(w, h);
         if (w <= 0 || h <= 0) return;
         std::string r;
@@ -930,6 +937,7 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{false}, live_{false}, ext_keys_{false};
     std::atomic<bool> shm_live_{false};   // set under mu_ with shm_loop's first frame in fb_
+    std::atomic<uint64_t> shm_frame_{0};  // shm_frame()
     std::thread shm_thread_;
     std::mutex wmu_;
     SOCKET sock_ = INVALID_SOCKET;
@@ -1180,6 +1188,30 @@ int auto_kbps(int w, int h, int fps) {
 void h264_loop(const std::shared_ptr<Viewer>& v) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);   // short bursts, on time
     H264Encoder enc;
+    // GPU frames (gpu_frames.hpp): where QEMU copies each frame into a texture of ours on the GPU,
+    // the encoder takes it from there, converted to NV12 on the GPU: no read-back of the frame,
+    // conversion or upload through the CPU. A frame QEMU did not copy (VNC's, or one the GPU
+    // missed) is uploaded from the CPU's copy, what changed of it, and converted on the GPU too.
+    // WSM_REMOTE_GPU_FRAMES=0 keeps the CPU's path.
+    static const bool gpu_off = [] {
+        char e[4] = {};
+        return GetEnvironmentVariableA("WSM_REMOTE_GPU_FRAMES", e, sizeof(e)) > 0 && e[0] == '0';
+    }();
+    std::unique_ptr<GpuFrames> gpu;
+    Nv12Converter conv;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> cpu_bgra;   // the CPU's frame, on the GPU
+    int cpu_w = 0, cpu_h = 0;
+    bool cpu_bgra_valid = false;
+    int64_t gpu_retry_at = 0;
+    std::string gpu_error;                // why the GPU path isn't taken (stats' gpu_error)
+    int gpu_used = 0;                     // frames taken from QEMU's textures, this second
+    auto drop_gpu = [&](int64_t retry_ms) {
+        if (enc.gpu()) enc.close();
+        conv.close();
+        cpu_bgra.Reset(); cpu_bgra_valid = false;
+        gpu.reset();
+        gpu_retry_at = now_ms() + retry_ms;
+    };
     PreciseTimer timer;
     std::vector<H264Encoder::Unit> units;
     int ew = 0, eh = 0, efps = 0, kbps = 0;
@@ -1215,8 +1247,10 @@ void h264_loop(const std::shared_ptr<Viewer>& v) {
                                   {"enc_ms", frames ? enc_us / 1000.0 / frames : 0.0},
                                   {"send_ms", frames ? send_us / 1000.0 / frames : 0.0},
                                   {"lat_ms", timed ? lat_us / 1000.0 / timed : 0.0},
-                                  {"bitrate", kbps}, {"target_fps", fps}}).dump());
-            stat_at = now; cap_at = cap; sent = 0; frames = 0; fresh = 0; timed = 0;
+                                  {"bitrate", kbps}, {"target_fps", fps},
+                                  {"path", enc.gpu() ? "gpu" : "cpu"}, {"gpu_fps", gpu_used / secs},
+                                  {"gpu_error", enc.gpu() ? std::string() : gpu_error}}).dump());
+            stat_at = now; cap_at = cap; sent = 0; frames = 0; fresh = 0; timed = 0; gpu_used = 0;
             grab_us = enc_us = send_us = lat_us = 0;
         }
         int64_t start = now_us();
@@ -1231,16 +1265,33 @@ void h264_loop(const std::shared_ptr<Viewer>& v) {
         const int ow = (fw * sc / 100) & ~1, oh = (fh * sc / 100) & ~1;
         int target = v->bitrate_kbps.load() > 0 ? v->bitrate_kbps.load() : auto_kbps(ow, oh, fps);
         if (v->bitrate_kbps.load() == 0 && ceiling > 0) target = std::min(target, ceiling);
+        // QEMU's writer gone (a restart), or our textures no longer its: the CPU's path for now.
+        if (gpu && !gpu->alive()) drop_gpu(3000);
+        // Frames in QEMU's shared memory, and no GPU frames yet: asked of QEMU's mapping (an older
+        // QEMU has none: asked again in minutes), the encoder reopened on the GPU where it has.
+        if (!gpu && !gpu_off && g_display.shm_live() && now_ms() >= gpu_retry_at) {
+            std::string why;
+            gpu = std::make_unique<GpuFrames>(wsm::frame_shm::base_name("wsm-default"));
+            if (!gpu->open(why) || !conv.open(gpu->device(), why)) { gpu_error = why; drop_gpu(120000); }
+            else if (enc.is_open()) enc.close();
+        }
         if (ow >= 16 && oh >= 16 && (!enc.is_open() || ow != ew || oh != eh || fps != efps)) {
             std::string err;
-            if (!enc.open(ow, oh, fps, target, err)) {
+            bool opened = false;
+            if (gpu) {
+                std::string why;
+                opened = enc.open_gpu(gpu->device(), ow, oh, fps, target, why);
+                if (!opened) { gpu_error = "encoder: " + why; drop_gpu(600000); }   // no encoder takes its surfaces: not soon again
+            }
+            cpu_bgra.Reset(); cpu_bgra_valid = false;
+            if (!opened && !enc.open(ow, oh, fps, target, err)) {
                 v->ws->send_text(obj({{"t", "codec"}, {"codec", "jpeg"}, {"error", err}}).dump());
                 v->codec.store(0);
                 return;
             }
             ew = enc.width(); eh = enc.height(); efps = fps; kbps = target;
             v->ws->send_text(obj({{"t", "codec"}, {"codec", "h264"}, {"encoder", enc.name()}, {"hw", enc.hardware()},
-                                  {"w", ew}, {"h", eh}, {"fps", fps}}).dump());
+                                  {"gpu", enc.gpu()}, {"w", ew}, {"h", eh}, {"fps", fps}}).dump());
         }
         // The changed part of the screen goes straight into the encoder's picture (no copy of
         // the whole screen, and what didn't change isn't converted again).
@@ -1248,10 +1299,37 @@ void h264_loop(const std::shared_ptr<Viewer>& v) {
         int64_t stamp = 0;
         int gw = 0, gh = 0;
         const int64_t grab_from = now_us();
-        const bool got = g_display.with_frame(*v, gw, gh, resized, refine || key || repeat || !enc.has_picture(), dirty, stamp,
+        const bool gpu_path = enc.gpu() && gpu;
+        if (gpu_path) { gpu->want(); gpu->ensure(fw, fh); }
+        ID3D11Texture2D* gpu_tex = nullptr;
+        int gpu_slot = -1;
+        const bool have_picture = gpu_path ? enc.last_surface() != nullptr : enc.has_picture();
+        const bool got = g_display.with_frame(*v, gw, gh, resized, refine || key || repeat || !have_picture, dirty, stamp,
             [&](const uint8_t* fb, int w, int h, const int* rect) {
                 if (!enc.is_open() || w != fw || h != fh) return false;   // resized meanwhile: next round
-                enc.update(fb, w, h, w * 4, rect);
+                if (!gpu_path) { enc.update(fb, w, h, w * 4, rect); return true; }
+                // QEMU's copy of this very frame on the GPU, where it made one.
+                const uint64_t frame = g_display.shm_frame();
+                if (frame && (gpu_tex = gpu->acquire(frame, gpu_slot)) != nullptr) { cpu_bgra_valid = false; return true; }
+                // Else the CPU's frame, what changed of it, into a texture of its own.
+                if (!cpu_bgra || cpu_w != w || cpu_h != h) {
+                    D3D11_TEXTURE2D_DESC td{};
+                    td.Width = static_cast<UINT>(w); td.Height = static_cast<UINT>(h);
+                    td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+                    td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+                    cpu_bgra.Reset();
+                    if (FAILED(gpu->device()->CreateTexture2D(&td, nullptr, &cpu_bgra))) return false;
+                    cpu_w = w; cpu_h = h; cpu_bgra_valid = false;
+                }
+                D3D11_BOX box{0, 0, 0, static_cast<UINT>(w), static_cast<UINT>(h), 1};
+                if (cpu_bgra_valid) {
+                    if (rect[2] <= rect[0] || rect[3] <= rect[1]) return true;   // nothing changed
+                    box = {static_cast<UINT>(rect[0]), static_cast<UINT>(rect[1]), 0,
+                           static_cast<UINT>(rect[2]), static_cast<UINT>(rect[3]), 1};
+                }
+                gpu->context()->UpdateSubresource(cpu_bgra.Get(), 0, &box,
+                                                  fb + (static_cast<size_t>(box.top) * w + box.left) * 4, w * 4, 0);
+                cpu_bgra_valid = true;
                 return true;
             });
         if (resized) {
@@ -1272,7 +1350,23 @@ void h264_loop(const std::shared_ptr<Viewer>& v) {
         if (target != kbps) { enc.set_bitrate(target); kbps = target; }
 
         units.clear();
-        if (!enc.encode_picture(start / 1000, units)) {
+        bool encoded_ok;
+        if (gpu_path) {
+            ID3D11Texture2D* surface = enc.next_surface();
+            ID3D11Texture2D* from = gpu_tex ? gpu_tex : cpu_bgra.Get();
+            encoded_ok = surface && from && conv.convert(from, fw, fh, surface, ew, eh);
+            if (gpu_tex) {
+                // QEMU may copy into its texture again once our read of it has completed.
+                encoded_ok = conv.finish() && encoded_ok;
+                gpu->release(gpu_slot);
+                ++gpu_used;
+            }
+            encoded_ok = encoded_ok && enc.encode_surface(surface, start / 1000, units);
+        } else {
+            encoded_ok = enc.encode_picture(start / 1000, units);
+        }
+        if (!encoded_ok) {
+            if (gpu_path) drop_gpu(10000);   // the CPU's path for a while
             enc.close();                 // reopened (with an IDR frame) for the next frame
             v->want_key.store(true);
             continue;

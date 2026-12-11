@@ -91,8 +91,21 @@ WsmFrameShmRect change(std::vector<uint8_t>& frame, uint32_t w, uint32_t h, uint
 void test_layout() {
     // QEMU's offsets (tests/unit/test-reims-frame-shm.c checks the same): a change is a new version.
     static_assert(WSM_FRAME_SHM_MAGIC == 0x4D534657u);
-    static_assert(WSM_FRAME_SHM_VERSION == 1);
-    static_assert(sizeof(WsmFrameShmHeader) == 33152);
+    static_assert(WSM_FRAME_SHM_VERSION == 2);
+    static_assert(sizeof(WsmFrameShmHeader) == 33280);
+    static_assert(WSM_FRAME_SHM_HEADER_SIZE_V1 == 33152);
+    static_assert(sizeof(WsmFrameShmGpuSlot) == 24);
+    static_assert(sizeof(WsmFrameShmGpu) == 128);
+    static_assert(offsetof(WsmFrameShmHeader, gpu) == 33152);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.caps) == 33152 + 8);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.imported) == 33152 + 12);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.import_status) == 33152 + 16);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.consumer_pid) == 33152 + 24);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.generation) == 33152 + 28);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.width) == 33152 + 32);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.bind_flags) == 33152 + 44);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.active_ms) == 33152 + 48);
+    static_assert(offsetof(WsmFrameShmHeader, gpu.slots[2].handle) == 33152 + 56 + 2 * 24 + 16);
     static_assert(offsetof(WsmFrameShmHeader, version) == 4);
     static_assert(offsetof(WsmFrameShmHeader, mapping_size) == 16);
     static_assert(offsetof(WsmFrameShmHeader, writer_pid) == 32);

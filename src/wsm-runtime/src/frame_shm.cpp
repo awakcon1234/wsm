@@ -18,6 +18,8 @@ static_assert(offsetof(WsmFrameShmHeader, seq) == WSM_FRAME_SHM_OFFSET_SEQ);
 static_assert(offsetof(WsmFrameShmHeader, heartbeat_ms) == WSM_FRAME_SHM_OFFSET_HEARTBEAT);
 static_assert(offsetof(WsmFrameShmHeader, readers) == WSM_FRAME_SHM_OFFSET_READERS);
 static_assert(offsetof(WsmFrameShmHeader, frames) == WSM_FRAME_SHM_OFFSET_FRAMES);
+static_assert(offsetof(WsmFrameShmHeader, gpu) == WSM_FRAME_SHM_OFFSET_GPU);
+static_assert(sizeof(WsmFrameShmGpu) == WSM_FRAME_SHM_GPU_SIZE);
 static_assert(WSM_FRAME_SHM_HEADER_SIZE <= WSM_FRAME_SHM_PIXELS_OFFSET);
 
 namespace {
@@ -213,7 +215,8 @@ bool Reader::open() {
     MEMORY_BASIC_INFORMATION mi{};
     if (!header_ || !VirtualQuery(header_, &mi, sizeof(mi)) || mi.RegionSize < WSM_FRAME_SHM_SIZE) { close(); return false; }
     if (load(header_->magic) != WSM_FRAME_SHM_MAGIC || load(header_->version) < 1 ||
-        load(header_->header_size) < WSM_FRAME_SHM_HEADER_SIZE || load(header_->pixels_offset) != WSM_FRAME_SHM_PIXELS_OFFSET) {
+        // A version 1 QEMU's header ends before the GPU frames' part, which this reader does not use.
+        load(header_->header_size) < WSM_FRAME_SHM_HEADER_SIZE_V1 || load(header_->pixels_offset) != WSM_FRAME_SHM_PIXELS_OFFSET) {
         close();
         return false;
     }

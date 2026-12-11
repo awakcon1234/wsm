@@ -5,12 +5,18 @@
 // frame comes out at once.
 //
 // Input is the VNC framebuffer (BGRX); it is scaled and converted to NV12 (BT.709, limited range)
-// here. Output is one Annex B access unit per input frame, with SPS/PPS before each IDR frame.
+// here. Or, opened on a Direct3D 11 device (open_gpu), NV12 textures of that device, which the
+// GPU's encoder takes with no copy through the CPU (gpu_frames.hpp converts the guest's frames
+// into them). Output is one Annex B access unit per input frame, with SPS/PPS before each IDR
+// frame.
 
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
+
+struct ID3D11Device;
+struct ID3D11Texture2D;
 
 namespace wsm::remote {
 
@@ -23,6 +29,10 @@ public:
 
     // w, h: output size (rounded down to even). kbps: target bitrate.
     bool open(int w, int h, int fps, int kbps, std::string& err);
+    // The GPU's encoder, taking NV12 textures of `device` (Media Foundation's DXGI device manager):
+    // false where no hardware encoder takes them (then open() as before).
+    bool open_gpu(ID3D11Device* device, int w, int h, int fps, int kbps, std::string& err);
+    bool gpu() const;                // opened with open_gpu
     void close();
     bool is_open() const;
     int width() const;
@@ -46,7 +56,15 @@ public:
     bool has_picture() const;
     bool encode_picture(int64_t ts_ms, std::vector<Unit>& out);
 
+    // open_gpu's input: the next of the encoder's own NV12 textures (the open size, a render
+    // target) to convert a frame into, then encode_surface() of it. A surface encoded last can be
+    // encoded again (repeats, refinements, an IDR frame of an unchanged screen): last_surface().
+    ID3D11Texture2D* next_surface();
+    ID3D11Texture2D* last_surface() const;
+    bool encode_surface(ID3D11Texture2D* nv12, int64_t ts_ms, std::vector<Unit>& out);
+
 private:
+    void close_encoder();   // the MFT, keeping open_gpu's device and surfaces
     struct Impl;
     std::unique_ptr<Impl> d_;
 };

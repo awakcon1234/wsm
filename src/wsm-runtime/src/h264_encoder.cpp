@@ -11,6 +11,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <initguid.h>
+#include <d3d11.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -295,6 +296,12 @@ void bgrx_to_nv12_rect(const uint8_t* src, int sw, int sh, int sstride, uint8_t*
 // ------------------------------------------------------------------------------- encoder
 
 struct H264Encoder::Impl {
+    // open_gpu: the device, Media Foundation's manager of it, and the NV12 surfaces it takes.
+    ComPtr<ID3D11Device> d3d;
+    ComPtr<IMFDXGIDeviceManager> manager;
+    ComPtr<ID3D11Texture2D> surfaces[3];
+    int next_surface = 0;
+    ID3D11Texture2D* last_surface = nullptr;
     ComPtr<IMFActivate> act;
     ComPtr<IMFTransform> mft;
     ComPtr<ICodecAPI> codec;
@@ -318,6 +325,12 @@ struct H264Encoder::Impl {
                 attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
             }
             attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
+        }
+        // GPU input: the encoder takes the device's textures, before any media type.
+        if (manager) {
+            UINT32 aware = 0;
+            if (!attrs || FAILED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &aware)) || !aware) return false;
+            if (FAILED(mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(manager.Get())))) return false;
         }
         if (mft->GetStreamIDs(1, &in_id, 1, &out_id) == E_NOTIMPL) { in_id = 0; out_id = 0; }
         mft.As(&codec);
@@ -436,6 +449,45 @@ struct H264Encoder::Impl {
         else if (type == METransformHaveOutput) { if (pull(out) < 0) return false; got = true; }
         return true;
     }
+
+    // One input sample in, its output out (encode_picture's and encode_surface's).
+    bool submit(IMFSample* sample, int64_t ts_ms, std::vector<Unit>& out) {
+        sample->SetSampleTime(ts_ms * 10000);
+        sample->SetSampleDuration(10000000LL / fps);
+        if (force_key) {
+            set_u32(codec.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
+            force_key = false;
+        }
+        if (!async) {
+            HRESULT hr = mft->ProcessInput(in_id, sample, 0);
+            if (hr == MF_E_NOTACCEPTING) {
+                for (int r; (r = pull(out)) == 1;) {}
+                hr = mft->ProcessInput(in_id, sample, 0);
+            }
+            if (FAILED(hr)) return false;
+            int r;
+            while ((r = pull(out)) == 1) {}
+            return r == 0;
+        }
+        // Async (hardware): wait for the MFT to want input, give it the frame, then wait (briefly)
+        // for that frame's output so it is sent now, not with the next one.
+        MediaEventType type;
+        bool got = false;
+        const int64_t deadline = now_us() + 500000;
+        while (need_input == 0) {
+            if (!next_event(std::max<int64_t>(0, deadline - now_us()), type)) return false;
+            if (!handle(type, out, got)) return false;
+        }
+        if (FAILED(mft->ProcessInput(in_id, sample, 0))) return false;
+        --need_input;
+        got = false;
+        const int64_t out_deadline = now_us() + 100000;
+        while (!got && now_us() < out_deadline) {
+            if (!next_event(out_deadline - now_us(), type)) break;
+            if (!handle(type, out, got)) return false;
+        }
+        return true;
+    }
 };
 
 H264Encoder::H264Encoder() : d_(std::make_unique<Impl>()) {}
@@ -447,8 +499,45 @@ int H264Encoder::height() const { return d_->h; }
 bool H264Encoder::hardware() const { return d_->hw; }
 std::string H264Encoder::name() const { return d_->name; }
 
-bool H264Encoder::open(int w, int h, int fps, int kbps, std::string& err) {
+bool H264Encoder::gpu() const { return d_->manager != nullptr; }
+
+bool H264Encoder::open_gpu(ID3D11Device* device, int w, int h, int fps, int kbps, std::string& err) {
     close();
+    if (!device) { err = "no device"; return false; }
+    if (!mf_ready()) { err = "Media Foundation is unavailable"; return false; }
+    UINT token = 0;
+    ComPtr<IMFDXGIDeviceManager> manager;
+    HRESULT hr = MFCreateDXGIDeviceManager(&token, &manager);
+    if (SUCCEEDED(hr)) hr = manager->ResetDevice(device, token);
+    if (FAILED(hr)) { err = "no DXGI device manager"; return false; }
+    // The surfaces: NV12 render targets the encoder reads (D3D11_BIND_VIDEO_ENCODER where the
+    // driver takes it).
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(w & ~1); td.Height = static_cast<UINT>(h & ~1);
+    td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_NV12;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    for (auto& s : d_->surfaces) {
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER;
+        if (FAILED(device->CreateTexture2D(&td, nullptr, &s))) {
+            td.BindFlags = D3D11_BIND_RENDER_TARGET;
+            if (FAILED(device->CreateTexture2D(&td, nullptr, &s))) { err = "no NV12 surfaces"; close(); return false; }
+        }
+    }
+    d_->d3d = device;
+    d_->manager = manager;
+    if (!open(w, h, fps, kbps, err) || !d_->hw) {
+        if (err.empty()) err = "no hardware encoder takes Direct3D 11 surfaces";
+        close();
+        return false;
+    }
+    return true;
+}
+
+bool H264Encoder::open(int w, int h, int fps, int kbps, std::string& err) {
+    // open_gpu's device and surfaces stay; a plain open has none.
+    if (!d_->manager) close(); else close_encoder();
     if (!mf_ready()) { err = "Media Foundation is unavailable"; return false; }
     d_->com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     // Waits for the GPU's output are a few ms: at Windows' default 15.6 ms timer tick they cost a
@@ -462,7 +551,10 @@ bool H264Encoder::open(int w, int h, int fps, int kbps, std::string& err) {
     MFT_REGISTER_TYPE_INFO in{MFMediaType_Video, MFVideoFormat_NV12}, out{MFMediaType_Video, MFVideoFormat_H264};
     char env[4] = {};
     const bool sw_only = GetEnvironmentVariableA("WSM_REMOTE_SOFTWARE_ENCODER", env, sizeof(env)) > 0 && env[0] == '1';
-    for (int pass = sw_only ? 1 : 0; pass < 2; ++pass) {
+    // GPU input: the hardware encoders alone.
+    const int passes = d_->manager ? 1 : 2;
+    if (d_->manager && sw_only) { err = "software encoder asked"; return false; }
+    for (int pass = sw_only ? 1 : 0; pass < passes; ++pass) {
         IMFActivate** acts = nullptr;
         UINT32 n = 0;
         const UINT32 flags = pass == 0 ? (MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)
@@ -498,6 +590,14 @@ bool H264Encoder::open(int w, int h, int fps, int kbps, std::string& err) {
 }
 
 void H264Encoder::close() {
+    close_encoder();
+    for (auto& s : d_->surfaces) s.Reset();
+    d_->last_surface = nullptr;
+    d_->manager.Reset();
+    d_->d3d.Reset();
+}
+
+void H264Encoder::close_encoder() {
     if (d_->sink) { d_->sink->stop(); d_->sink.Reset(); }
     if (d_->mft) {
         d_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
@@ -550,6 +650,31 @@ bool H264Encoder::encode(const uint8_t* bgrx, int src_w, int src_h, int stride, 
     return encode_picture(ts_ms, out);
 }
 
+ID3D11Texture2D* H264Encoder::next_surface() {
+    Impl& e = *d_;
+    if (!e.manager) return nullptr;
+    e.next_surface = (e.next_surface + 1) % static_cast<int>(std::size(e.surfaces));
+    return e.surfaces[e.next_surface].Get();
+}
+
+ID3D11Texture2D* H264Encoder::last_surface() const { return d_->last_surface; }
+
+bool H264Encoder::encode_surface(ID3D11Texture2D* nv12, int64_t ts_ms, std::vector<Unit>& out) {
+    Impl& e = *d_;
+    if (!e.mft || !e.manager || !nv12) return false;
+    ComPtr<IMFMediaBuffer> buf;
+    ComPtr<IMFSample> sample;
+    if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), nv12, 0, FALSE, &buf)) || FAILED(MFCreateSample(&sample)))
+        return false;
+    ComPtr<IMF2DBuffer> b2;
+    DWORD len = 0;
+    if (SUCCEEDED(buf.As(&b2)) && SUCCEEDED(b2->GetContiguousLength(&len))) buf->SetCurrentLength(len);
+    sample->AddBuffer(buf.Get());
+    e.last_surface = nv12;
+    e.nv12_valid = false;   // the CPU's picture is not this one
+    return e.submit(sample.Get(), ts_ms, out);
+}
+
 bool H264Encoder::encode_picture(int64_t ts_ms, std::vector<Unit>& out) {
     Impl& e = *d_;
     if (!e.mft || !e.nv12_valid) return false;
@@ -563,43 +688,7 @@ bool H264Encoder::encode_picture(int64_t ts_ms, std::vector<Unit>& out) {
     buf->Unlock();
     buf->SetCurrentLength(size);
     sample->AddBuffer(buf.Get());
-    sample->SetSampleTime(ts_ms * 10000);
-    sample->SetSampleDuration(10000000LL / e.fps);
-    if (e.force_key) {
-        set_u32(e.codec.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
-        e.force_key = false;
-    }
-
-    if (!e.async) {
-        HRESULT hr = e.mft->ProcessInput(e.in_id, sample.Get(), 0);
-        if (hr == MF_E_NOTACCEPTING) {
-            for (int r; (r = e.pull(out)) == 1;) {}
-            hr = e.mft->ProcessInput(e.in_id, sample.Get(), 0);
-        }
-        if (FAILED(hr)) return false;
-        int r;
-        while ((r = e.pull(out)) == 1) {}
-        return r == 0;
-    }
-
-    // Async (hardware): wait for the MFT to want input, give it the frame, then wait (briefly)
-    // for that frame's output so it is sent now, not with the next one.
-    MediaEventType type;
-    bool got = false;
-    const int64_t deadline = now_us() + 500000;
-    while (e.need_input == 0) {
-        if (!e.next_event(std::max<int64_t>(0, deadline - now_us()), type)) return false;
-        if (!e.handle(type, out, got)) return false;
-    }
-    if (FAILED(e.mft->ProcessInput(e.in_id, sample.Get(), 0))) return false;
-    --e.need_input;
-    got = false;
-    const int64_t out_deadline = now_us() + 100000;
-    while (!got && now_us() < out_deadline) {
-        if (!e.next_event(out_deadline - now_us(), type)) break;
-        if (!e.handle(type, out, got)) return false;
-    }
-    return true;
+    return e.submit(sample.Get(), ts_ms, out);
 }
 
 } // namespace wsm::remote
