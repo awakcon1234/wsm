@@ -1464,6 +1464,12 @@ void WindowStreamer::capture_loop() {
     // vector for every frame was 8 MB of fresh, zeroed pages for a 1920x1080 window, each
     // faulted in before the crop overwrote all of it.
     std::map<uint32_t, std::vector<uint8_t>> spare;
+    // Per window, as its last presented frame (prev) was built: the corner radius, and whether
+    // other windows covered part of it. Only an uncovered window with the same corners has its
+    // changed rows built straight into that frame (see below).
+    std::map<uint32_t, double> last_radius;
+    std::set<uint32_t> was_covered;
+    std::vector<uint8_t> scratch;                     // one row
     int64_t last_full = 0;
     while (running_.load()) {
         std::vector<GuestWin> list;
@@ -1480,6 +1486,8 @@ void WindowStreamer::capture_loop() {
         for (auto it = prev_geom.begin(); it != prev_geom.end();) it = alive(it->first) ? std::next(it) : prev_geom.erase(it);
         for (auto it = clean.begin(); it != clean.end();) it = alive(it->first) ? std::next(it) : clean.erase(it);
         for (auto it = spare.begin(); it != spare.end();) it = alive(it->first) ? std::next(it) : spare.erase(it);
+        for (auto it = last_radius.begin(); it != last_radius.end();) it = alive(it->first) ? std::next(it) : last_radius.erase(it);
+        for (auto it = was_covered.begin(); it != was_covered.end();) it = alive(*it) ? std::next(it) : was_covered.erase(it);
         const bool settled = now_ms() - stack_changed_ms_.load() > 250;
         {
             std::lock_guard<std::mutex> lk(frame_mu_);
@@ -1580,7 +1588,9 @@ void WindowStreamer::capture_loop() {
             }
         }
 
-        struct Out { uint32_t wid; int pw, ph, y0, y1; bool full; std::vector<uint8_t> px; double radius = 24; };
+        // inplace: the changed rows were written into prev[wid] already (px is empty).
+        struct Out { uint32_t wid; int pw, ph, y0, y1; bool full; std::vector<uint8_t> px; double radius = 24;
+                     bool inplace = false; bool covered = false; };
         std::vector<Out> outs;
         for (const GuestWin& g : list) {
             int px = static_cast<int>(g.x * sx), py = static_cast<int>(g.y * sy);
@@ -1631,6 +1641,38 @@ void WindowStreamer::capture_loop() {
             }
             Out o{g.wid, pw, ph, 0, ph - 1, true, {}};
             o.radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
+            o.covered = !cover.empty();
+            // The usual case, an app drawing inside its own window that kept its place, size and
+            // corners, uncovered now and in its last frame: only the rows QEMU reported changed are
+            // cropped, rounded where they hold a corner, and compared, straight into that last frame
+            // (and into the clean copy). A 1080p window with a tenth of its rows changing costs a
+            // tenth of the whole-window crop, alpha, compare and copies below.
+            if (auto lit = prev.find(g.wid); vnc && bpp == 4 && !geom_changed && !must_redo && !o.covered &&
+                !was_covered.count(g.wid) && lit != prev.end() && lit->second.size() == static_cast<size_t>(pw) * ph * 4) {
+                auto rit = last_radius.find(g.wid);
+                auto cit = clean.find(g.wid);
+                const int r0 = std::clamp(dy0 - py, 0, ph), r1 = std::clamp(dy1 - py, 0, ph);
+                if (rit != last_radius.end() && rit->second == o.radius && r0 < r1 &&
+                    (!settled || (cit != clean.end() && cit->second.size() == lit->second.size()))) {
+                    std::vector<uint8_t>& last = lit->second;
+                    const size_t stride = static_cast<size_t>(pw) * 4;
+                    scratch.resize(stride);
+                    int y0 = ph, y1 = -1;
+                    for (int row = r0; row < r1; ++row) {
+                        uint8_t* d = scratch.data();
+                        std::memcpy(d, src + (static_cast<size_t>(py + row) * fw + px) * 4, stride);
+                        for (size_t i = 3; i < stride; i += 4) d[i] = 255;
+                        if (settled) std::memcpy(&cit->second[row * stride], d, stride);
+                        round_window_row(d, pw, ph, row, o.radius);
+                        uint8_t* l = &last[row * stride];
+                        if (std::memcmp(l, d, stride) == 0) continue;
+                        std::memcpy(l, d, stride);
+                        y0 = std::min(y0, row); y1 = row;
+                    }
+                    if (y1 >= 0) { o.y0 = y0; o.y1 = y1; o.full = false; o.inplace = true; outs.push_back(std::move(o)); }
+                    continue;
+                }
+            }
             if (auto sp = spare.find(g.wid); sp != spare.end()) { o.px = std::move(sp->second); spare.erase(sp); }
             o.px.resize(static_cast<size_t>(pw) * ph * 4);   // every byte is written by the crop below
             const size_t stride = static_cast<size_t>(pw) * 4;
@@ -1679,19 +1721,29 @@ void WindowStreamer::capture_loop() {
 
         for (Out& o : outs) {
             const size_t stride = static_cast<size_t>(o.pw) * 4;
-            round_window_pixels(o.px.data(), o.pw, o.ph, o.radius);
-            // Only upload the rows that changed since the last frame of this window.
             auto& last = prev[o.wid];
-            o.full = last.size() != o.px.size();
-            if (!o.full) {
+            if (!o.inplace) round_window_pixels(o.px.data(), o.pw, o.ph, o.radius);
+            // Only upload the rows that changed since the last frame of this window.
+            if (!o.inplace) o.full = last.size() != o.px.size();
+            if (!o.inplace && !o.full) {
                 while (o.y0 < o.ph && std::memcmp(&last[o.y0 * stride], &o.px[o.y0 * stride], stride) == 0) ++o.y0;
-                if (o.y0 == o.ph) { spare[o.wid] = std::move(o.px); continue; }  // unchanged
+                if (o.y0 == o.ph) {   // unchanged
+                    last_radius[o.wid] = o.radius;
+                    if (o.covered) was_covered.insert(o.wid); else was_covered.erase(o.wid);
+                    spare[o.wid] = std::move(o.px);
+                    continue;
+                }
                 while (o.y1 > o.y0 && std::memcmp(&last[o.y1 * stride], &o.px[o.y1 * stride], stride) == 0) --o.y1;
             }
-            bool ok = o.full ? compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data())
-                             : compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data(),
+            const uint8_t* pix = o.inplace ? last.data() : o.px.data();
+            bool ok = o.full ? compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, pix)
+                             : compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, pix,
                                                               0, o.y0, o.pw, o.y1 - o.y0 + 1);
-            if (!ok) { spare[o.wid] = std::move(o.px); continue; }
+            if (!ok) {
+                // In place, prev already holds rows the window never got: build it whole next time.
+                if (o.inplace) prev.erase(o.wid); else spare[o.wid] = std::move(o.px);
+                continue;
+            }
             frames_.fetch_add(1);
             if (diag_wait_.exchange(false)) diag_lat_ms_.store(now_ms() - last_input_ms_.load());
             // Find the yellow/green title-bar buttons (BGRA) in the top-left corner.
@@ -1699,7 +1751,7 @@ void WindowStreamer::capture_loop() {
                 long yx = 0, yy = 0, yn = 0, gx = 0, gy = 0, gn = 0;
                 for (int ry = 0; ry < std::min(o.ph, 56); ++ry)
                     for (int rx = 0; rx < std::min(o.pw, 110); ++rx) {
-                        const uint8_t* q = &o.px[(static_cast<size_t>(ry) * o.pw + rx) * 4];
+                        const uint8_t* q = &pix[(static_cast<size_t>(ry) * o.pw + rx) * 4];
                         if (q[3] < 200) continue;
                         if (q[2] > 220 && q[1] > 150 && q[1] < 215 && q[0] < 110) { yx += rx; yy += ry; ++yn; }
                         else if (q[1] > 160 && q[2] < 130 && q[0] < 130) { gx += rx; gy += ry; ++gn; }
@@ -1716,10 +1768,14 @@ void WindowStreamer::capture_loop() {
                 Frame& fr = frames_by_win_[o.wid];
                 // fr.px is `last`, the frame before this one, and only rows y0..y1 differ from
                 // it: copy those, not the whole window at every frame.
-                if (!o.full && fr.w == o.pw && fr.h == o.ph && fr.px.size() == o.px.size())
-                    std::memcpy(&fr.px[o.y0 * stride], &o.px[o.y0 * stride], static_cast<size_t>(o.y1 - o.y0 + 1) * stride);
-                else { fr.w = o.pw; fr.h = o.ph; fr.px = o.px; }
+                const size_t bytes = static_cast<size_t>(o.pw) * o.ph * 4;
+                if (!o.full && fr.w == o.pw && fr.h == o.ph && fr.px.size() == bytes)
+                    std::memcpy(&fr.px[o.y0 * stride], &pix[o.y0 * stride], static_cast<size_t>(o.y1 - o.y0 + 1) * stride);
+                else { fr.w = o.pw; fr.h = o.ph; fr.px.assign(pix, pix + bytes); }
             }
+            last_radius[o.wid] = o.radius;
+            if (o.covered) was_covered.insert(o.wid); else was_covered.erase(o.wid);
+            if (o.inplace) continue;
             std::swap(last, o.px);
             spare[o.wid] = std::move(o.px);   // the frame before: its buffer builds the next
         }

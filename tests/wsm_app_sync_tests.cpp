@@ -16,6 +16,7 @@
 #include "wsm/runtime_idle.hpp"
 #include "wsm/runtime_desktop.hpp"
 #include "wsm/window_pixels.hpp"
+#include <tuple>
 #include "wsm/input_batches.hpp"
 #include "wsm/window_focus.hpp"
 #include "wsm/updater.hpp"
@@ -107,6 +108,16 @@ int main() {
     round_window_pixels(dark_pixels.data(), 80, 60, 24);
     CHECK(dark_pixels[(24 * 80 + 24) * 4 + 3] == 255);
     for (size_t i = 0; i < corner_pixels.size(); i += 4) CHECK(corner_pixels[i] <= corner_pixels[i+3]);
+    // Rounding row by row (the capture loop's changed rows) matches rounding the whole window,
+    // also for a window lower than two radii (rows inside both the top and the bottom corners).
+    for (auto [rw, rh, rr] : {std::tuple{80, 60, 24.0}, std::tuple{50, 30, 12.0}, std::tuple{40, 9, 24.0}}) {
+        std::vector<uint8_t> whole(static_cast<size_t>(rw) * rh * 4), rows;
+        for (size_t i = 0; i < whole.size(); ++i) whole[i] = static_cast<uint8_t>((i * 37 + 11) % 256);
+        rows = whole;
+        round_window_pixels(whole.data(), rw, rh, rr);
+        for (int y = 0; y < rh; ++y) round_window_row(&rows[static_cast<size_t>(y) * rw * 4], rw, rh, y, rr);
+        CHECK(rows == whole);
+    }
     CHECK(desktop_elapsed_seconds(" 03:01\n") == 181);
     CHECK(desktop_elapsed_seconds("01:02:03") == 3723);
     CHECK(desktop_elapsed_seconds("2-00:00:01") == 172801);
