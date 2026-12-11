@@ -1,31 +1,17 @@
-QEMU baseline: steelbrain/qemu-reims-vgpu, 4571bc5fecb039e8cfd6837e077810fbe074e11b
-Compatibility patches reproduced from Nwflower/Reims-Go tag runtime-3731afd-p3:
-https://github.com/Nwflower/Reims-Go/tree/runtime-3731afd-p3/patches
+The macOS runtime WSM bundles (QEMU with the reims-vgpu device, reims-ctl, reims-util) is built
+from WSM's own versions of these projects, each on its wsm branch:
 
-Applied in this order:
-qemu-whpx-win10-compat.patch
-qemu-whpx-win10-startup-ipis.patch
-qemu-whpx-nested-virt-nonfatal.patch
-qemu-whpx-keep-vcpu0.patch (WSM: vCPU 0 is made once, never deleted and made again;
-  Windows 10 19045 refused the second make with hr=80070057)
-qemu-vnc-60hz-refresh.patch (WSM: the VNC server checks for changes every 16 ms and backs off
-  to at most 100 ms when idle, instead of 30 ms up to 3 s; WSM streams app windows from it,
-  so animations and scrolling arrive at ~57 fps instead of ~31)
-qemu-display-latency.patch (WSM, after the one above: a frame the guest shows is read about
-  2 ms after the GPU interrupt that completes it and sent as soon as it is read, instead of
-  at the next VNC refresh, up to 100 ms on a quiet screen, and the one after it; VNC returns
-  to its fast interval at once. A key's echo: ~200 ms -> ~30 ms)
-qemu-usb-kbd-1ms.patch (WSM: usb-kbd's high-speed endpoint is polled every 1 ms, as the
-  tablet's, instead of 8 ms)
+  reims-vgpu    https://github.com/awakcon1234/reims-vgpu       (based on steelbrain/reims-vgpu)
+  QEMU          https://github.com/awakcon1234/qemu-reims-vgpu  (based on steelbrain/qemu-reims-vgpu)
+  metal2vulkan  https://github.com/awakcon1234/metal2vulkan     (based on steelbrain/metal2vulkan)
 
-The patches retain QEMU's GPL licensing. The baseline sources and patches are
-required to reproduce this QEMU binary; they do not change the macOS disk.
+The exact commits of this package's runtime are in licenses\runtime\VERSION: reims-vgpu's commit,
+and the commit of QEMU (vendor/qemu) it pins; metal2vulkan is the commit reims-vgpu's Cargo.lock
+pins at that commit. The runtime is built by reims-vgpu's .github/workflows/wsm-runtime.yml and
+published as the release wsm-runtime-<version> of awakcon1234/reims-vgpu.
 
-Also linked into this QEMU (reims-vgpu's library, built by cargo xtask dist):
-metal2vulkan-vk-incomplete.patch, applied to steelbrain/metal2vulkan at
-0b0ac58eb0f69ed3b37007fbdf3b135a46f90699 (vkEnumeratePhysicalDevices taking VK_INCOMPLETE
-from the count query: hybrid AMD + NVIDIA laptops, WSM issue #161), used by the build through
-reims-vgpu-use-patched-metal2vulkan.patch (a Cargo [patch] to that local copy).
-
-reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.patch
-(Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere).
+WSM's changes to QEMU (WHPX on Windows 10 and AMD, VNC refresh, display latency, USB keyboard
+polling, display reads for guests up to 120 Hz, changed-area copies, frames in shared memory and
+in Direct3D 11 textures) are commits on the QEMU fork's wsm branch; they were patch files in this
+folder before. They keep QEMU's GPL licensing. licenses\runtime\THIRD-PARTY.txt lists what else
+the runtime bundles (MSYS2's DLLs, reims-util) with their licences.

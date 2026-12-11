@@ -12,11 +12,15 @@
 #   src\wsm-guest\...         scripts WSM copies into macOS (install, trim, shrink, first boot)
 #   cache\cargo\bin\          reims-ctl.exe + reims-util.exe (runtime owner, OpenCore builder)
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
-#   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
-#   licenses\
+#   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts (reims-ctl writes them
+#                                     there from its own binary where they're missing)
+#   licenses\                 with licenses\runtime\: the runtime's VERSION (the commits it was
+#                             built from), THIRD-PARTY.txt and licences (-RuntimeDir)
 #   wsm-portable              -Portable only: the marker that keeps all state in this folder
 #                             (docs/PORTABLE.md); the package is then WSM-<ver>-win64-portable
-param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [switch]$Portable)
+# -RuntimeDir: an unpacked wsm-runtime archive (WSM's reims-vgpu, .github/workflows/wsm-runtime.yml).
+param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [switch]$Portable,
+      [string]$RuntimeDir = "")
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
@@ -79,10 +83,11 @@ foreach ($asset in 'share\kvmvapic.bin', 'share\efi-virtio.rom') {
 }
 # The QEMU build must carry WSM's WHPX fixes (nested-virtualization fallback, startup IPIs for
 # the extra vCPUs). 0.2.5 was packaged from an older build without them and failed with
-# "WHPX: Failed to create a virtual processor" on some PCs (issue #138).
+# "WHPX: Failed to create a virtual processor" on some PCs (issue #138). The strings are the
+# fixes' messages in WSM's QEMU (awakcon1234/qemu-reims-vgpu, branch wsm).
 $qexe = [System.IO.File]::ReadAllBytes("$stage\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe")
 $qtext = [System.Text.Encoding]::ASCII.GetString($qexe)
-foreach ($marker in 'whpx_forward_startup_ipis', 'continuing without nested virt') {
+foreach ($marker in 'failed to forward startup IPI', 'Failed to enable nested virtualization') {
     if (-not $qtext.Contains($marker)) { throw "bundled QEMU lacks the WHPX fix '$marker': build from the fixed QEMU (-QemuDir)" }
 }
 if (Test-Path $strip) {
@@ -98,7 +103,15 @@ foreach ($l in @(@('upstream\reims-vgpu\LICENSE', 'LICENSE-reims-vgpu.txt'), @('
 foreach ($l in Get-ChildItem $qemu -File -Filter 'COPYING*' -ErrorAction SilentlyContinue) { Copy-Item $l.FullName "$stage\licenses\QEMU-$($l.Name).txt" }
 foreach ($l in @('edk2-licenses.txt')) { $p = Join-Path $qemu "share\$l"; if (Test-Path $p) { Copy-Item $p "$stage\licenses\$l" } }
 if ($QemuDir -and (Test-Path (Join-Path $PSScriptRoot 'patches\QEMU-SOURCES.txt'))) {
-    Copy-Dir (Join-Path $PSScriptRoot 'patches') "$stage\licenses\qemu-patches"
+    Copy-Item (Join-Path $PSScriptRoot 'patches\QEMU-SOURCES.txt') "$stage\licenses\QEMU-SOURCES.txt"
+}
+# The runtime's own record: the commits of reims-vgpu, its QEMU and metal2vulkan it was built from,
+# what it bundles, and the licences (GPL: their sources are those commits).
+if ($RuntimeDir) {
+    $rt = (Get-Item -LiteralPath $RuntimeDir).FullName
+    New-Item -ItemType Directory -Force -Path "$stage\licenses\runtime" | Out-Null
+    foreach ($f in 'VERSION', 'THIRD-PARTY.txt', 'LICENSE') { Copy-Item (Join-Path $rt $f) "$stage\licenses\runtime\$f" }
+    foreach ($d in 'LICENSES', 'third-party') { Copy-Dir (Join-Path $rt $d) "$stage\licenses\runtime\$d" }
 }
 
 # 4b. Portable: the marker (its presence is what counts), with a note for whoever opens the folder.
