@@ -15,7 +15,7 @@ const savePrefs = () => { try { localStorage.setItem("wsm-remote", JSON.stringif
 const PRESETS = {
   low:      { quality: 45, fps: 15, scale: 50,  lossless: false },
   balanced: { quality: 65, fps: 30, scale: 75,  lossless: false },
-  high:     { quality: 80, fps: 30, scale: 100, lossless: false },
+  high:     { quality: 80, fps: 60, scale: 100, lossless: false },
   max:      { quality: 90, fps: 60, scale: 100, lossless: false },
   lossless: { quality: 90, fps: 30, scale: 100, lossless: true },
 };

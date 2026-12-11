@@ -466,7 +466,7 @@ struct Viewer {
     bool wake = false;
     // settings
     std::atomic<int> quality{70};
-    std::atomic<int> fps{30};
+    std::atomic<int> fps{60};
     std::atomic<int> scale{100};      // 100, 75 or 50 (whole tiles stay whole pixels)
     std::atomic<bool> lossless{false};
     std::atomic<bool> view_only{false};

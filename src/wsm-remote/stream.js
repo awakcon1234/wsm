@@ -48,7 +48,7 @@ export function createRenderer(container, callbacks = {}) {
   let h264Mode = null;            // null: still checking; "": not available; "webcodecs" | "mse"
   let h264Failed = false;         // the server could not encode it: stay on JPEG
   let player = null;
-  let fps = 30;
+  let fps = 60;
   const codecInfo = { codec: "jpeg", encoder: "", hw: false, decoder: "" };
   if (window.WsmH264) {
     window.WsmH264.support().then((m) => { h264Mode = m; if (onCodecReady) onCodecReady(); }, () => { h264Mode = ""; });
