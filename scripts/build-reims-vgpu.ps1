@@ -1,4 +1,5 @@
-# Builds steelbrain/reims-vgpu (metal2vulkan + reims-graphics-pci QEMU with WHPX)
+# Builds WSM's reims-vgpu (https://github.com/awakcon1234/reims-vgpu, branch wsm: metal2vulkan +
+# reims-graphics-pci QEMU with WHPX, from awakcon1234/metal2vulkan and awakcon1234/qemu-reims-vgpu)
 # using the portable MSYS2 CLANG64 toolchain at F:\WSM\toolchains\msys64.
 # Uses --profile minimal for Rust to avoid extracting 55,000+ rust-docs HTML files on HDD.
 
@@ -34,6 +35,11 @@ if (-not $rustcOk) {
     }
     & $rustupInit -y --profile minimal --default-host x86_64-pc-windows-gnullvm --no-modify-path
     if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit code $LASTEXITCODE" }
+}
+
+if (-not (Test-Path 'F:\WSM\upstream\reims-vgpu\.git')) {
+    git clone --recurse-submodules -b wsm https://github.com/awakcon1234/reims-vgpu F:\WSM\upstream\reims-vgpu
+    if ($LASTEXITCODE -ne 0) { throw "git clone failed with exit code $LASTEXITCODE" }
 }
 
 Write-Host "==> Running reims-vgpu scripts/install-ctl.sh in F:/WSM/upstream/reims-vgpu ..."

@@ -7,11 +7,13 @@ WSM brings macOS applications to your Windows desktop. Inspired by the convenien
 
 After setup, add an app through the WSM library or open a supported Mac installer from File Explorer. WSM integrates app windows with the Windows taskbar, offers Start menu and desktop shortcuts, and provides shared clipboard and Windows drive access. The runtime can pause when idle and resume when needed.
 
+> **This is WSM's own maintained version** at [awakcon1234/wsm](https://github.com/awakcon1234/wsm), based on [mxhm11cr/WSM](https://github.com/mxhm11cr/WSM). Its macOS runtime (the GPU driver, QEMU and their libraries) is built from our own forks too; see [Source repositories](#source-repositories).
+
 > **Still in development — for users and media:** WSM is not yet fully stable or a finished product. Version 0.2.6 improves responsiveness with approximately 60 fps app streaming and roughly 30 ms input-to-picture response in development measurements. It adds AMD and Windows-on-ARM support paths and regular iOS Simulator support. Hardware and application compatibility still vary; physical AMD/ARM64 validation remains limited, and software emulation on ARM64 is substantially slower.
 
-Please search existing [issues](https://github.com/mxhm11cr/WSM/issues) before opening a new one. Add useful details and diagnostics to an existing report when it matches your problem, rather than posting duplicates or repeated requests for updates. This project is still at the beginning: we need time to investigate, test and improve it. Thank you for giving us room to work and helping with clear, respectful reports.
+Please search existing [issues](https://github.com/awakcon1234/wsm/issues) before opening a new one. Add useful details and diagnostics to an existing report when it matches your problem, rather than posting duplicates or repeated requests for updates. This project is still at the beginning: we need time to investigate, test and improve it. Thank you for giving us room to work and helping with clear, respectful reports.
 
-[Download 0.2.6](https://github.com/mxhm11cr/WSM/releases/download/v0.2.6/WSM-Setup-0.2.6.exe) · [Getting started](#getting-started) · [Discord](https://discord.gg/xYSAg4SfAJ) · [Features](#features) · [Screenshots](#screenshots) · [Performance](#performance) · [How it works](#how-it-works) · [FAQ](#faq)
+[Download](https://github.com/awakcon1234/wsm/releases/latest) · [Getting started](#getting-started) · [Discord](https://discord.gg/xYSAg4SfAJ) · [Features](#features) · [Screenshots](#screenshots) · [Performance](#performance) · [How it works](#how-it-works) · [FAQ](#faq)
 
 ## See it running
 
@@ -99,7 +101,7 @@ The AMD/ARM support changes were developer-tested on an Intel PC; real AMD and A
 
 ### Installation
 
-1. Download `WSM-Setup-<version>.exe` from this fork's [releases](https://github.com/awakcon1234/wsm/releases) (or the `-portable.zip` for [portable mode](docs/PORTABLE.md)). Upstream WSM is at [mxhm11cr/WSM](https://github.com/mxhm11cr/WSM/releases).
+1. Download `WSM-Setup-<version>.exe` from the [releases](https://github.com/awakcon1234/wsm/releases) (or the `-portable.zip` for [portable mode](docs/PORTABLE.md)).
 2. Run the installer and choose where to install WSM.
 3. Open WSM and follow the setup wizard to prepare the macOS runtime.
 4. Add a supported app or choose a built-in app from the library, then launch it from WSM or its shortcut.
@@ -207,6 +209,19 @@ The macOS runtime needs to start after a full shutdown. Opening an app while it 
 - Improve application compatibility and desktop integration.
 - Explore a lighter runtime mode.
 
+## Source repositories
+
+WSM and the runtime it runs are maintained here, each based on its upstream project. The `wsm` branch of each fork is the version WSM builds and ships.
+
+| Repository | What it is | Based on |
+| --- | --- | --- |
+| [awakcon1234/wsm](https://github.com/awakcon1234/wsm) | WSM: the Windows app, service, `wsm` CLI, MCP server and `wsm remote` | [mxhm11cr/WSM](https://github.com/mxhm11cr/WSM) |
+| [awakcon1234/reims-vgpu](https://github.com/awakcon1234/reims-vgpu/tree/wsm) | The macOS virtual GPU (guest kexts, option ROM, the device library) and `reims-ctl`, which builds and runs the VM | [steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu) |
+| [awakcon1234/qemu-reims-vgpu](https://github.com/awakcon1234/qemu-reims-vgpu/tree/wsm) | QEMU with the reims-vgpu device, plus WSM's WHPX, VNC, display-latency and input changes | [steelbrain/qemu-reims-vgpu](https://github.com/steelbrain/qemu-reims-vgpu) |
+| [awakcon1234/metal2vulkan](https://github.com/awakcon1234/metal2vulkan/tree/wsm) | Metal on Vulkan, which runs the guest's GPU work on the PC's GPU | [steelbrain/metal2vulkan](https://github.com/steelbrain/metal2vulkan) |
+
+WSM's changes to these are commits on their `wsm` branches (they were patch files under `packaging/patches` before). Fixes go to the fork first; upstream changes are taken in by porting the `wsm` branch onto them.
+
 ## Building from source
 
 The native components use C++20, CMake, MSVC and WebView2. Extract the Microsoft.Web.WebView2 SDK into `third_party/webview2`, or configure `-DWSM_WEBVIEW2_DIR=<SDK directory>`. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
@@ -215,7 +230,7 @@ Releases: push a tag `v<version>` (or run the **WSM Release** workflow by hand) 
 
 ## Contributing, support and security
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Behavioral changes require real WSM testing before merging; untested work should remain a draft until a maintainer or trusted tester verifies it. Use the [issue forms](https://github.com/mxhm11cr/WSM/issues/new/choose) and [diagnostic instructions](SUPPORT.md) for setup and runtime problems. Please follow the [community conduct guidelines](CODE_OF_CONDUCT.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Behavioral changes require real WSM testing before merging; untested work should remain a draft until a maintainer or trusted tester verifies it. Use the [issue forms](https://github.com/awakcon1234/wsm/issues/new/choose) and [diagnostic instructions](SUPPORT.md) for setup and runtime problems. Please follow the [community conduct guidelines](CODE_OF_CONDUCT.md).
 
 Join the [WSM Discord community](https://discord.gg/xYSAg4SfAJ) for discussion, community help and testing feedback. Reproducible bug reports should still use GitHub's issue forms so logs and progress stay together.
 

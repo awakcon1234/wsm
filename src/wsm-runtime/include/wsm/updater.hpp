@@ -3,7 +3,7 @@
 //
 // Once a day (and when Settings asks) the newest release of the GitHub repository WSM_UPDATE_REPO (CMake) is read.
 // Installing an update:
-//   - WSM installed with winget: `winget upgrade --id mxhm11cr.WSM` (winget verifies the
+//   - WSM installed with winget: `winget upgrade --id awakcon1234.WSM` (winget verifies the
 //     installer against its manifest);
 //   - otherwise the release's WSM-Setup-<version>.exe is downloaded, its size and (when GitHub
 //     publishes one) SHA-256 digest are checked, and it runs silently as an upgrade of this

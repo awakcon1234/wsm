@@ -8,7 +8,7 @@ body:
       value: |
         Search existing reports first. Preserve logs/screens before retrying if possible.
         Review attachments for private data. Never upload passwords, tokens, SSH keys or runtime disks.
-        See [diagnostic instructions](https://github.com/mxhm11cr/WSM/blob/main/SUPPORT.md).
+        See [diagnostic instructions](https://github.com/awakcon1234/wsm/blob/main/SUPPORT.md).
   - type: checkboxes
     id: searched
     attributes:

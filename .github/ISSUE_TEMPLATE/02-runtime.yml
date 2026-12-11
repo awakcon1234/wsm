@@ -8,7 +8,7 @@ body:
       value: |
         For initial macOS installation failures use the Setup form instead.
         Do not publish vulnerabilities or credentials here. Review diagnostic files before attaching them.
-        [How to collect diagnostics](https://github.com/mxhm11cr/WSM/blob/main/SUPPORT.md).
+        [How to collect diagnostics](https://github.com/awakcon1234/wsm/blob/main/SUPPORT.md).
   - type: checkboxes
     id: searched
     attributes:

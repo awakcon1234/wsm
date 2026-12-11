@@ -1,4 +1,4 @@
-# Writes the winget manifests for a WSM release (package id mxhm11cr.WSM), ready to submit to
+# Writes the winget manifests for a WSM release (package id awakcon1234.WSM), ready to submit to
 # https://github.com/microsoft/winget-pkgs (for example with `wingetcreate submit <folder>`).
 # Run after the release's WSM-Setup-<version>.exe is uploaded to GitHub:
 #
@@ -13,9 +13,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw 'Use a plain version such as 0.2.5' }
 $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Installer).Hash.ToUpperInvariant()
-$id = 'mxhm11cr.WSM'
-$url = "https://github.com/mxhm11cr/WSM/releases/download/v$Version/WSM-Setup-$Version.exe"
-$dir = Join-Path $OutDir "m\mxhm11cr\WSM\$Version"
+$id = 'awakcon1234.WSM'
+$url = "https://github.com/awakcon1234/wsm/releases/download/v$Version/WSM-Setup-$Version.exe"
+$dir = Join-Path $OutDir "m\awakcon1234\WSM\$Version"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 @"
@@ -58,10 +58,10 @@ ManifestVersion: 1.6.0
 PackageIdentifier: $id
 PackageVersion: $Version
 PackageLocale: en-US
-Publisher: mxhm11cr
-PublisherUrl: https://github.com/mxhm11cr
+Publisher: awakcon1234
+PublisherUrl: https://github.com/awakcon1234
 PackageName: WSM
-PackageUrl: https://github.com/mxhm11cr/WSM
+PackageUrl: https://github.com/awakcon1234/wsm
 License: Proprietary
 ShortDescription: Windows Subsystem for macOS - run macOS apps in their own windows on Windows.
 Description: WSM manages a virtualized macOS runtime in the background and shows Mac apps in their own Windows windows, with Start menu shortcuts, clipboard sharing and access to Windows drives.
@@ -69,7 +69,7 @@ Tags:
 - macos
 - virtualization
 - wsl
-ReleaseNotesUrl: https://github.com/mxhm11cr/WSM/releases/tag/v$Version
+ReleaseNotesUrl: https://github.com/awakcon1234/wsm/releases/tag/v$Version
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
 "@ | Set-Content -Encoding utf8 (Join-Path $dir "$id.locale.en-US.yaml")

@@ -10,6 +10,6 @@ Good-faith disagreement and constructive criticism are welcome.
 
 Maintainers may edit or remove inappropriate content, limit participation or
 close disruptive threads using GitHub's moderation tools. Report conduct concerns
-to `@mxhm11cr` through GitHub's reporting tools where appropriate; do not post
+to `@awakcon1234` through GitHub's reporting tools where appropriate; do not post
 private personal details in a public issue. Use [SECURITY.md](SECURITY.md) for
 security vulnerabilities and private disclosure.

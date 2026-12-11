@@ -4,8 +4,8 @@ contact_links:
     url: https://discord.gg/xYSAg4SfAJ
     about: Community help, discussion and testing feedback. Use issue forms for reproducible bugs.
   - name: Report a security vulnerability privately
-    url: https://github.com/mxhm11cr/WSM/security/advisories/new
+    url: https://github.com/awakcon1234/wsm/security/advisories/new
     about: Do not post vulnerabilities, credentials or exploit details publicly.
   - name: Diagnostic instructions and support
-    url: https://github.com/mxhm11cr/WSM/blob/main/SUPPORT.md
+    url: https://github.com/awakcon1234/wsm/blob/main/SUPPORT.md
     about: Find the setup logs, optional PPM screens and WSM diagnostic report.

@@ -9,7 +9,7 @@ audit or guarantee that WSM or its bundled components are free of vulnerabilitie
 
 ## Report a vulnerability privately
 
-Use [Report a vulnerability](https://github.com/mxhm11cr/WSM/security/advisories/new)
+Use [Report a vulnerability](https://github.com/awakcon1234/wsm/security/advisories/new)
 in this repository's Security tab. Do not post exploit details or sensitive
 information in public issues, pull requests or Discord messages.
 

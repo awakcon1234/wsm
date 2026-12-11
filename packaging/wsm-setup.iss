@@ -16,7 +16,7 @@
 AppId={#AppIdValue}
 AppName=WSM
 AppVersion={#MyAppVersion}
-AppPublisher=mxhm11cr
+AppPublisher=awakcon1234
 DefaultDirName={localappdata}\Programs\WSM
 DefaultGroupName=WSM
 UsePreviousAppDir=yes

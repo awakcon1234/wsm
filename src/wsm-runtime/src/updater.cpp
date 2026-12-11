@@ -25,7 +25,7 @@ constexpr const wchar_t* kHost = L"api.github.com";
 #define WSM_WIDE2(x) L##x
 #define WSM_WIDE(x) WSM_WIDE2(x)
 constexpr const wchar_t* kLatestPath = L"/repos/" WSM_WIDE(WSM_UPDATE_REPO) L"/releases/latest";
-constexpr const char* kWingetId = "mxhm11cr.WSM";
+constexpr const char* kWingetId = "awakcon1234.WSM";
 
 int64_t unix_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
