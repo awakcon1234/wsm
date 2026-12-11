@@ -1181,7 +1181,7 @@ bool Provisioner::step_first_boot_setup() {
     {
         std::string d = vm_dir_;
         for (auto& c : d) if (c == '\\') c = '/';
-        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
+        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx,non-adaptive=on -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
     }

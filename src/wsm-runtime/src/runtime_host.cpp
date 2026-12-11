@@ -226,10 +226,13 @@ void RuntimeHost::apply_profile() {
     // writes stored as nothing (so the image can shrink), and two QMP sockets of WSM's own,
     // held open for input and frame capture (QEMU serves one client per QMP socket).
     std::string d = vm_dir_;
+    // non-adaptive=on: WSM's VNC clients take raw pixels, so QEMU skips the per-area update
+    // statistics it keeps for lossy encodings (a walk of the whole screen at every refresh). Not a
+    // reason to rewrite the arguments by itself: that would drop arguments a user added.
     for (auto& c : d) if (c == '\\') c = '/';
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos ||
         all.find("l2-cache-size=32M") == std::string::npos) {
-        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
+        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx,non-adaptive=on -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
     }
